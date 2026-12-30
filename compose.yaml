@@ -1,0 +1,27 @@
+services:
+  adwardo:
+    build: .
+    image: adwardo:local
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 30s
+      start_period: 15s
+      start_interval: 1s
+      timeout: 3s
+    ports:
+      - "${ADWARDO_DNS_IP:-${RUSTGUARD_DNS_IP:-127.0.0.1}}:${ADWARDO_DNS_PORT:-${RUSTGUARD_DNS_PORT:-1053}}:1053/udp"
+      - "${ADWARDO_DNS_IP:-${RUSTGUARD_DNS_IP:-127.0.0.1}}:${ADWARDO_DNS_PORT:-${RUSTGUARD_DNS_PORT:-1053}}:1053/tcp"
+      - "127.0.0.1:${ADWARDO_HTTP_PORT:-${RUSTGUARD_HTTP_PORT:-3000}}:3000/tcp"
+    environment:
+      - ADWARDO_UPSTREAM
+      - RUSTGUARD_UPSTREAM
+    volumes:
+      - data:/data
+
+volumes:
+  data:

@@ -1,0 +1,21 @@
+{
+  "name": "adwardo-ui",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.109.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  }
+}

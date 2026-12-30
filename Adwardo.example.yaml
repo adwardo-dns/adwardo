@@ -1,0 +1,84 @@
+# Local trial. Select a trusted upstream that does not forward back to Adwardo.
+dns:
+  bind_hosts: ["127.0.0.1"]
+  port: 1053
+  upstream_dns: ["1.1.1.1", "1.0.0.1"]
+  # For encrypted forwarding, replace upstream_dns with your DoT or DoH
+  # endpoints and resolve their names through a trusted bootstrap IP.
+  # upstream_dns: ["tls://dns.example", "https://dns.example/dns-query"]
+  # bootstrap_dns: ["192.0.2.53:53"]
+  upstream_timeout: 2s
+  cache_size: 4194304
+  # Request DNSSEC data from the upstream. Adwardo does no local validation.
+  enable_dnssec: false
+  # Suppress AAAA and remove IPv6 hints in forwarded HTTPS answers.
+  aaaa_disabled: false
+  # Reply NOTIMP to ANY queries before filtering or forwarding.
+  refuse_any: true
+  # Nonempty allowed_clients takes priority over disallowed_clients.
+  # allowed_clients: ["127.0.0.0/8", "::1"]
+  # disallowed_clients: ["192.0.2.7"]
+  # blocked_hosts: ["exact.example", "||subtree.example^"]
+  # UDP requests per subnet per second. Zero disables the limit.
+  ratelimit: 0
+  # ratelimit_subnet_len_ipv4: 24
+  # ratelimit_subnet_len_ipv6: 56
+  # ratelimit_whitelist: ["127.0.0.1"]
+filtering:
+  protection_enabled: true
+  filtering_enabled: true
+  blocking_mode: nxdomain
+  blocked_response_ttl: 10
+  # Hours between checks for subscribed lists. Zero leaves only manual refresh.
+  filters_update_interval: 24
+user_rules:
+  - "||ads.example^"
+  - "@@||allowed.ads.example^"
+  - "||local.example^$dnsrewrite=192.0.2.42"
+
+# A persistent client inherits global filtering only with use_global_settings.
+# To try a tagged rule, add '||games.test^$ctag=device_pc' under user_rules.
+# clients:
+#   persistent:
+#     - name: Desk
+#       ids: ["127.0.0.1", "::1"]
+#       tags: [device_pc, os_linux]
+#       use_global_settings: true
+#       # Optionally route this client's lab.test queries to your local resolver.
+#       upstreams: ["[/lab.test/]tcp://127.0.0.1:5353"]
+#       upstreams_cache_enabled: true
+#       upstreams_cache_size: 64KB
+
+# Local paths are relative to --work-dir. Enable only after supplying the file.
+filters:
+  - id: 1
+    enabled: false
+    name: Local blocklist
+    url: blocklist.txt
+
+  # Replace the example URL before enabling this subscription.
+  - id: 2
+    enabled: false
+    name: Subscribed blocklist
+    url: https://example.invalid/rules.txt
+    subscribe: true
+    # Optional. A pin prevents changes until the expected digest is updated.
+    # sha256: "<64 hexadecimal digits>"
+
+# Optional RAM-only history. Query names and client addresses are private.
+# Set queries to 0 and statistics to false to retain only lifetime counters.
+# history:
+#   queries: 1024
+#   max_age_seconds: 3600
+#   statistics: true
+
+# The dashboard and API are off until configured with a bcrypt hash.
+# Open the loopback address in a browser. See README.md for account setup.
+# Use Adwardo.yaml for native API saves. See --import-config.
+# http:
+#   address: "127.0.0.1:3000"
+#   # Enable only for integrations that use AdGuard Home /control endpoints.
+#   agh_api: false
+# users:
+#   - name: admin
+#     password: '<replace with bcrypt hash>'

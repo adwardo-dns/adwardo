@@ -1,0 +1,45 @@
+# Synthetic factory-shaped input. Public examples only, no firmware data files.
+schema_version: 14
+bind_host: 0.0.0.0
+bind_port: 3000
+users: []
+dns:
+  bind_hosts: [0.0.0.0]
+  port: 3053
+  statistics_interval: 1
+  querylog_enabled: true
+  querylog_file_enabled: false
+  protection_enabled: true
+  filtering_enabled: true
+  filters_update_interval: 24
+  blocking_mode: default
+  blocked_response_ttl: 10
+  ratelimit: 20
+  ratelimit_whitelist: []
+  refuse_any: true
+  upstream_dns: ["127.0.0.1:1", "127.0.0.1:2"]
+  upstream_timeout: 10s
+  bootstrap_dns: ["127.0.0.1"]
+  cache_size: 4194304
+  aaaa_disabled: false
+  enable_dnssec: false
+  parental_enabled: false
+  safesearch_enabled: false
+  safebrowsing_enabled: false
+  blocked_services: []
+  rewrites: []
+tls:
+  enabled: false
+filters:
+- enabled: true
+  url: https://example.invalid/block.txt
+  id: 1
+- enabled: false
+  url: https://example.invalid/disabled.txt
+  id: 2
+whitelist_filters: []
+user_rules: []
+clients:
+  persistent: []
+dhcp:
+  enabled: false

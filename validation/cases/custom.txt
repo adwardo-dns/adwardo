@@ -1,0 +1,8 @@
+@@||ordinary.test^
+@@||strong.test^
+@@||strong2.test^$important
+||disabled.test^$badfilter
+@@||gone.test^$badfilter
+@@||single.test^$dnsrewrite
+@@||cancel.test^$dnsrewrite=192.0.2.16
+||custom.test^

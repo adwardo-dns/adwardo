@@ -1,0 +1,227 @@
+canopy.test
+CANOPY.TEST.
+a.b.canopy.test
+notcanopy.test
+canopy.test.outside
+clear.canopy.test
+sub.clear.canopy.test
+label.test
+sub.label.test
+sink.test
+sink2.test
+loop.test
+v6loop.test	AAAA
+pool.test
+pool.test	AAAA
+pool.test	HTTPS
+v4.test	AAAA
+ads.orchard.test
+ad.orchard.test
+myads.orchard.test
+fixed.orchard.test
+sub.fixed.orchard.test
+a.frag-ment.name.test
+desk33.farm.test
+bench42.farm.test
+desk.farm.test
+ordinary.test
+strong.test
+strong2.test
+disabled.test
+gone.test
+type.test	A
+type.test	AAAA
+type.test	MX
+invert.test	AAAA
+invert.test	A
+garden.test
+inner.gate.garden.test
+key.garden.test
+work.test	A	192.0.2.20
+work.test	A	192.0.2.19
+work.test	A	198.51.100.35
+home.test	A		Maple Desk
+home.test	A		Guest
+v6.test	AAAA	2001:db8:20::2
+named.test	A		Visitor
+named.test	A		Laptop
+tablet.test	A			device_tablet
+tablet.test	A			device_tablet,user_admin
+tablet.test	A			device_pc
+printer.test	A			device_pc
+printer.test	A			device_printer
+rewrite.test	A
+rewrite.test	AAAA
+rewrite.test	TXT
+rcode.test
+alias.test
+alias2.test
+empty.test
+blocked.test
+self.test
+white.test
+top.test
+single.test
+cancel.test
+unknown.test
+mixed.test	A	10.10.1.1	user	device_phone
+mixed.test	AAAA	10.10.1.1	user	device_phone
+mixed.test	A	10.10.1.1	user	device_printer
+custom.test
+unused.test
+partial.test
+sub.partial.test
+apartial.test
+partial.test.here
+desk.test	A		maple desk
+desk.test	A		Maple Desk
+upper.lab.test
+UPPER.lab.test
+order.test
+combined.test
+mixed-exception.test
+allowtarget.test
+onlyallow.test
+redirect.test
+plant
+tree.plant
+plant.test
+prefix.lab.example
+prefix.lab
+a.prefix.lab
+end.lab
+bend.lab
+end.lab.example
+inner.lab
+x.inner.lab.something
+xinner.lab
+both.mask
+aboth.mask
+dot.lab
+versions.test	A
+versions.test	AAAA
+versions.test	TXT
+exception.mix.test
+qv6.test	ANY
+qv6.test	A
+qv6.test	AAAA
+capital.test
+CAPITAL.test
+upper-suffix.test
+pool.test	ANY
+union.test
+union2.test
+numeric.test
+number.test
+numeric2.test
+tagx.test	A			custom_test
+tagx.test	A			device_phone
+tagy.test	A			custom_test
+tagy.test	A			device_phone
+noip.test
+walled.test	ANY
+walled.test	A
+endmarker.test
+foo.endmarker.test
+sub.mymark.test
+abc.sub.mymark.test
+abc.sub.mymark.test.bar
+ad.bmark.test
+ads.bmark.test
+abc.foo.one.test
+abc.foo.one.two.test
+x.abc.foo.one.test
+leaf.test
+foo.leaf.test
+abc.foo.leaf.test
+ia.twig.test
+ia1.twig.test
+xy.twig.test
+sub.home1.test	A
+sub.home1.test	AAAA
+sub.home2.test	AAAA
+wild.protocol.test
+ab.test	A
+ab.test	MX
+exc.test	A
+exc.test	AAAA
+site.test	A		Mixed, Name
+net.test	A	10.12.0.15	Work
+net.test	A	10.12.0.1	Other
+net.test	A	192.0.2.1	Work
+net.test	A	192.0.2.1	Other
+selector.test	A			device_phone
+selector.test	A			device_tv
+selecttwo.test
+selecttwo.test	A			device_tablet
+subtractor.test
+skip.subtractor.test
+noskip.subtractor.test
+negname.test
+negname.test	A		Office
+twotypes.test	A
+twotypes.test	AAAA
+multi.test	A
+multi.test	AAAA
+rewrite4.test
+rewrite4.test	AAAA
+rewrite6.test
+rewrite6.test	AAAA
+rewriteboth.test
+rcodeboth.test
+badrecord.test
+small.test
+off.test
+loop-address.test
+chain.test
+end.target.test
+family.test
+special.test
+skip.test
+inline-comment.test
+capshost.test
+ip.test
+sub.ip.test
+api.test
+v6sink.test	AAAA
+_ad.test
+XN--BCHER-KVA.TEST.
+foo.trail.test
+thing-ads1.test
+-ads1.test
+-ads1
+thing-ad123-some.test
+-ad123-
+-ad123-.test
+zoo.zone.test
+sub.zoo.zone.test
+azoo.zone.test
+zoo.zone.test.foo
+x.ad.bmark.test
+xad.bmark.test
+shape.test	A
+shape.test	AAAA
+sel.test	A
+sel.test	AAAA
+temp.test	AAAA
+temp.test	A
+temp.test	HTTPS
+front.test	A
+front.test	AAAA
+tangle.test	A
+starshape.test
+x.starshape.test
+a.b.starshape.test
+wild2.x.test
+x.wild2.x.test
+local.zone.test	AAAA
+local.zone.test	A
+alias.zone.test	AAAA
+sub.alias.zone.test	AAAA
+loop.zone.test	AAAA
+mapped.zone.test	AAAA
+bad.zone.test	A
+empty.zone.test	AAAA
+rewrite.zone.test	AAAA
+rewrite.zone.test	A
+cancel.zone.test	AAAA

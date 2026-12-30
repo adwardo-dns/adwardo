@@ -1,0 +1,21 @@
+[package]
+name = "rustfilter"
+version.workspace = true
+repository.workspace = true
+license = "MIT"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[dependencies]
+aho-corasick = "1"
+base64 = "0.23"
+ipnet = "2"
+psl2 = { version = "0.1", default-features = false }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "meta", "perf", "hybrid"] }
+regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode-gencat", "unicode-script"] }
+tempfile = "3"
+
+[[bench]]
+name = "probe"
+harness = false

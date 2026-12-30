@@ -1,0 +1,4 @@
+||white.test^
+||top.test^
+@@||allowtarget.test^
+@@||onlyallow.test^

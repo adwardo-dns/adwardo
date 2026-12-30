@@ -1,0 +1,17 @@
+/work/
+/AGENTS.md
+/SPEC.md
+/BENCHMARKS.md
+
+/target/
+/crates/adwardo/ui/node_modules/
+/crates/adwardo/ui/dist/
+
+.adwardo/
+Adwardo.yaml
+Adwardo.overrides.json
+.rustguard/
+RustGuard.yaml
+RustGuard.overrides.json
+initial-password
+/.env

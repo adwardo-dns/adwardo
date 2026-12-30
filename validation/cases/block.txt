@@ -1,0 +1,152 @@
+! Independent behavior matrix
+# normalization, masks and exact names
+||canopy.test^
+@@||clear.canopy.test^
+label.test
+0.0.0.0 sink.test sink2.test
+127.0.0.1 loop.test
+::1 v6loop.test
+192.0.2.31 pool.test
+192.0.2.21 pool.test
+2001:db8::1 pool.test
+192.0.2.71 v4.test
+||ad*.orchard.test^
+|fixed.orchard.test|
+frag-ment
+/^(desk|bench)[0-9]+\.farm\.test$/
+@@/bench42\.farm\.test$/
+||ordinary.test^
+||strong.test^$important
+||strong2.test^$important
+||disabled.test^
+||gone.test^
+@@||gone.test^
+||type.test^$dnstype=A|AAAA
+||invert.test^$dnstype=~AAAA|~MX
+||garden.test^$denyallow=gate.garden.test|key.garden.test
+||work.test^$client=192.0.2.0/24|~192.0.2.19
+||home.test^$client='Maple Desk'
+||v6.test^$client=2001:db8::/32
+||named.test^$client=~Visitor
+||tablet.test^$ctag=device_tablet|~user_admin
+||printer.test^$ctag=~device_printer
+||rewrite.test^$dnsrewrite=192.0.2.10
+||rewrite.test^$dnsrewrite=NOERROR;A;192.0.2.11
+||rewrite.test^$dnsrewrite=2001:db8::1
+||rcode.test^$dnsrewrite=NXDOMAIN
+||alias.test^$dnsrewrite=target.test
+||alias2.test^$dnsrewrite=NOERROR;CNAME;target.test
+||empty.test^$dnsrewrite=NOERROR;;
+||blocked.test^
+||blocked.test^$dnsrewrite=REFUSED
+||self.test^$dnsrewrite=self.test
+||white.test^$important
+||top.test^$dnsrewrite=SERVFAIL
+||single.test^$dnsrewrite=192.0.2.18
+||cancel.test^$dnsrewrite=192.0.2.17
+||cancel.test^$dnsrewrite=192.0.2.16
+||unknown.test^$notamodifier
+||mixed.test^$dnstype=A,ctag=device_phone,client=10.10.0.0/16
+@@partial.test
+||desk.test^$client='Maple Desk'
+/^UPPER\.lab\.test$/
+||order.test^$dnsrewrite=192.0.2.200
+@@||order.test^$important
+192.0.2.99 combined.test
+||combined.test^
+127.0.0.1 mixed-exception.test
+@@||mixed-exception.test^
+||allowtarget.test^
+||redirect.test^$dnsrewrite=path.target.test
+plant
+|prefix.lab
+end.lab|
+||inner.lab
+both.mask^
+||dot.lab^$dnsrewrite=NOERROR;CNAME;canopy.test.
+||versions.test^$dnstype=~AAAA|A
+||exception.mix.test^$important
+@@||exception.mix.test^
+||qv6.test^$dnsrewrite=2001:db8::1
+CAPITAL.test
+||UPPER-SUFFIX.test^
+0.0.0.0 union.test
+192.0.2.77 union.test
+127.0.0.1 union2.test
+192.0.2.78 union2.test
+||numeric.test^$dnsrewrite=NOERROR;CNAME;192.0.2.2
+||number.test^$dnsrewrite=NOERROR;CNAME;123
+||numeric2.test^$dnsrewrite=999.0.0.77
+||tagx.test^$ctag=custom_test
+||tagy.test^$ctag=~custom_test
+||noip.test^$client=~192.0.2.1
+||walled.test^$dnstype=ANY
+! Mask boundaries, selector conflicts, host aliases and rewrites
+||endmarker.test^|
+.sub.mymark.test
+://ad*.bmark.test^
+|abc.foo.*.test^|
+||*.leaf.test^
+||ia*.twig.test^$important
+@@||*.twig.test^
+||*.home*.test^$dnstype=AAAA
+@@||*.home2.test^
+*://wild.protocol.test^
+||ab.test^$dnstype=~AAAA|~MX
+@@||exc.test^$dnstype=AAAA
+||exc.test^
+||site.test^$client='Mixed\, Name'
+||net.test^$client=10.12.0.0/16|Work|~10.12.0.15
+||selector.test^$ctag=device_phone|device_pc
+||selecttwo.test^$ctag=~device_pc
+||subtractor.test^$denyallow=skip.subtractor.test
+||negname.test^$client=~Office
+||twotypes.test^$dnstype=A|~A
+||multi.test^$dnstype=A,important
+||multi.test^$dnstype=A,badfilter,important
+||rewrite4.test^$dnsrewrite=1.1.1.1
+||rewrite4.test^$dnsrewrite=1.1.1.1
+||rewrite4.test^$dnsrewrite=2001:db8::33
+||rewrite6.test^$dnsrewrite=NOERROR;AAAA;2001:db8::34
+||rewriteboth.test^$dnsrewrite=198.51.100.40
+||rewriteboth.test^$dnsrewrite=other.test
+||rcodeboth.test^$dnsrewrite=REFUSED
+||rcodeboth.test^$dnsrewrite=198.51.100.41
+||badrecord.test^$dnsrewrite=NXDOMAIN;;
+||small.test^$dnsrewrite=nxdomain
+||off.test^$dnsrewrite=0.0.0.0
+||loop-address.test^$dnsrewrite=127.0.0.1
+||chain.test^$dnsrewrite=end.target.test
+||end.target.test^$dnsrewrite=192.0.2.121
+||family.test^$dnsrewrite=NOERROR;A;192.0.2.123,dnstype=A
+@@||family.test^$dnsrewrite=192.0.2.123
+||special.test^$dnsrewrite=NOERROR
+||skip.test^$dnsrewrite=NOERROR;A;bad.value
+inline-comment.test # trailing
+0.0.0.0 CapsHost.test # comment
+192.0.2.8 ip.test api.test # comment
+:: v6sink.test
+||_ad.test^
+xn--bcher-kva.test
+||foo.trail.test.^
+-ads1.
+-ad123-
+://zoo.zone.test^
+||shape.test^$dnstype=AAAA|~A
+||sel.test^$dnstype=A|~A|AAAA
+||temp.test^$dnstype=~MX|~AAAA|A
+||front.test^$dnstype=A|AAAA|~A
+||tangle.test^$dnstype=A|A
+://*.starshape.test^
+||wild2.*.test^|
+fe80::9%lan local.zone.test alias.zone.test
+fe80::9%wan local.zone.test
+fe80::9%lan local.zone.test
+::ffff:127.1.1.1 loop.zone.test
+::ffff:192.0.2.44 mapped.zone.test
+192.0.2.77%lan bad.zone.test
+fe80::9% empty.zone.test
+||rewrite.zone.test^$dnsrewrite=fe80::9%lan
+@@||rewrite.zone.test^$dnsrewrite=NOERROR;AAAA;fe80::9%wan
+||cancel.zone.test^$dnsrewrite=NOERROR;AAAA;fe80::9%lan
+@@||cancel.zone.test^$dnsrewrite=fe80::9%lan
