@@ -4,6 +4,7 @@
 /BENCHMARKS.md
 
 /target/
+/node_modules/
 /crates/adwardo/ui/node_modules/
 /crates/adwardo/ui/dist/
 

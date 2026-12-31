@@ -42,11 +42,13 @@ For a **single LAN client trial**, set `ADWARDO_DNS_IP` to an assigned private I
 
 ### Checks and container releases
 
-[GitHub Actions](.github/workflows/ci.yml) checks pull requests, pushes to `main`, manual runs and published GitHub releases. It runs rustfmt, Clippy, workspace and dashboard tests, and the DNS, settings, history and GL.iNet integration suites. Cargo builds the dashboard with TypeScript and Vite. Separate Linux AMD64 and ARM64 jobs build the image and [test it through Compose](validation/container.py) on each architecture.
+[GitHub Actions](.github/workflows/ci.yml) checks pull requests, pushes to `main`, manual runs and published GitHub releases. It checks version consistency and runs rustfmt, Clippy, workspace and dashboard tests, and the DNS, settings, history and GL.iNet integration suites. Cargo builds the dashboard with TypeScript and Vite. Separate Linux AMD64 and ARM64 jobs build the image and [test it through Compose](validation/container.py) on each architecture.
+
+For user-facing changes, [add a changeset](.changeset/README.md). After checks pass on `main`, the bot collects pending changes in one version PR. Merging it updates the workspace version and changelog without creating a tag or publishing a release.
 
 Only a published [GitHub release](https://github.com/adwardo-dns/adwardo/releases) can publish images. Use a tag matching the workspace version, for example `v0.1.0` for `0.1.0`. After all checks pass, the release job uploads the tested images to `ghcr.io/adwardo-dns/adwardo` with `-amd64` and `-arm64` suffixes and combines them under the version tag. Only the current stable release updates `latest`. A tag push alone does not publish an image.
 
-The workflow uses GitHub’s built-in token. On first publication, check [package visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images) before expecting anonymous pulls.
+Image publication uses GitHub’s built-in token. On first publication, check [package visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images) before expecting anonymous pulls.
 
 ## Local trial
 

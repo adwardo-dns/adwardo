@@ -16,18 +16,32 @@ jobs:
     name: Rust, dashboard and DNS
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      pending: ${{ steps.changesets.outputs.pending }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Check the shared version and Changesets
+        id: changesets
+        run: |
+          python3 scripts/sync-version.py --check
+          npm install --global "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile --ignore-scripts
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            pnpm changeset status --output "$RUNNER_TEMP/changesets.json"
+            echo "pending=$(jq '.releases | length > 0' "$RUNNER_TEMP/changesets.json")" >> "$GITHUB_OUTPUT"
+          else
+            pnpm changeset status --since origin/main --allow-no-changes
+          fi
       - name: Install and test the dashboard
         working-directory: crates/adwardo/ui
         run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
           pnpm install --frozen-lockfile
           pnpm test
       - name: Check formatting and lint the workspace
@@ -90,6 +104,35 @@ jobs:
           path: ${{ runner.temp }}/adwardo-${{ matrix.arch }}.tar
           if-no-files-found: error
           retention-days: 7
+
+  changesets:
+    name: Prepare version PR
+    if: github.event_name == 'push' && github.repository == 'adwardo-dns/adwardo' && needs.checks.outputs.pending == 'true'
+    needs: [checks, image]
+    concurrency: changesets-main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Changesets
+        run: |
+          npm install --global "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile --ignore-scripts
+      - uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          github-token: ${{ secrets.CHANGESETS_TOKEN }}
+          version-script: pnpm changesets-version
+          pr-title: Prepare the next Adwardo release
+          commit-message: Update Adwardo version and changelog
+          create-github-releases: false
+          push-git-tags: false
 
   publish:
     name: Publish release to GHCR
