@@ -96,9 +96,7 @@ fn create(path: &Path, text: &str) -> crate::Result<()> {
 }
 
 pub fn first_run(paths: &Paths) -> crate::Result<PathBuf> {
-    let upstream = match std::env::var_os("ADWARDO_UPSTREAM")
-        .or_else(|| std::env::var_os("RUSTGUARD_UPSTREAM"))
-    {
+    let upstream = match std::env::var_os("ADWARDO_UPSTREAM") {
         Some(value) => Some(
             value
                 .into_string()
@@ -182,6 +180,9 @@ pub struct AccessChange {
 }
 
 pub(super) fn current(path: &Path, expected: Digest) -> Result<String, EditError> {
+    if path.file_name().is_none_or(|name| name != super::FILE_NAME) {
+        return Err(EditError::ReadOnly);
+    }
     let stat = path.symlink_metadata().map_err(|_| EditError::Conflict)?;
     if !stat.is_file() || stat.nlink() != 1 || stat.mode() & 0o222 == 0 {
         return Err(EditError::ReadOnly);
@@ -249,9 +250,6 @@ pub fn save_access(
     expected: Digest,
     body: &[u8],
 ) -> Result<Option<AccessChange>, EditError> {
-    if !super::native_name(path) {
-        return Err(EditError::ReadOnly);
-    }
     let mut raw = current(path, expected)?;
     let mut config = parse(&raw).map_err(|_| EditError::Conflict)?;
     let changes = apply_access(&mut config.dns, body)?;
@@ -617,29 +615,6 @@ mod tests {
         ));
         assert_eq!(contents(&path), lan);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn existing_native_config_remains_editable_without_import() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
-        let old = dir.join("RustGuard.yaml");
-        let new = dir.join(FILE_NAME);
-        assert_eq!(crate::config::native_config(dir), new);
-        symlink("missing", &old).unwrap();
-        assert_eq!(crate::config::native_config(dir), old);
-        fs::remove_file(&old).unwrap();
-        fs::write(&old, BASE).unwrap();
-        let path = crate::config::native_config(dir);
-        assert_eq!(path, old);
-        save_access(&path, revision(BASE), EDIT).unwrap().unwrap();
-        assert_eq!(
-            parse(&contents(&old)).unwrap().dns.blocked_hosts[0],
-            "||new.test^"
-        );
-        assert!(!new.exists());
-        fs::write(&new, BASE).unwrap();
-        assert_eq!(crate::config::native_config(dir), new);
     }
 
     #[test]

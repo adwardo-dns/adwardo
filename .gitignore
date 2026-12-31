@@ -10,8 +10,5 @@
 .adwardo/
 Adwardo.yaml
 Adwardo.overrides.json
-.rustguard/
-RustGuard.yaml
-RustGuard.overrides.json
 initial-password
 /.env

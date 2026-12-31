@@ -112,7 +112,7 @@ fn fresh(dir: &File, owner: u32, token: &str, now: SystemTime) -> io::Result<boo
 }
 
 pub(super) fn path(path: &str) -> &str {
-    for prefix in ["/control/adwardo", "/control/rustguard", "/adguardhome"] {
+    for prefix in ["/control/adwardo", "/adguardhome"] {
         if let Some(relative) = path.strip_prefix(prefix)
             && relative.starts_with('/')
         {
@@ -328,7 +328,6 @@ mod tests {
             "/ui.js",
             "/adguardhome/",
             "/control/adwardo/",
-            "/control/rustguard/",
             "/api/v1/settings",
         ] {
             let reply = call(Request::get(path).body(()).unwrap()).await.unwrap();

@@ -14,7 +14,6 @@ use super::{
 use EditError::{Conflict, Invalid, Storage};
 
 const FILE: &str = "Adwardo.overrides.json";
-const LEGACY_FILE: &str = "RustGuard.overrides.json";
 
 // The same allowlist drives loading and saving. Listener, account, and process
 // settings are always owned by GL.iNet.
@@ -297,7 +296,7 @@ fn base(raw: &str, check: bool, warn: bool) -> crate::Result<Config> {
 fn saved(paths: &Paths) -> Result<Option<String>, EditError> {
     use rustix::fs::{OFlags, open};
 
-    let path = super::data_path(&paths.work, FILE, LEGACY_FILE);
+    let path = paths.work.join(FILE);
     if paths.config == path {
         return Err(Conflict);
     }
@@ -412,11 +411,7 @@ pub fn refresh(paths: &Paths, live: &Prepared) -> Result<Prepared, EditError> {
 }
 
 pub fn publish(paths: &Paths, expected: Digest, text: &str) -> Result<(), EditError> {
-    let path = super::data_path(&paths.work, FILE, LEGACY_FILE);
-    persistence::publish_checked(&path, text, || {
-        if super::data_path(&paths.work, FILE, LEGACY_FILE) != path {
-            return Err(Conflict);
-        }
+    persistence::publish_checked(&paths.work.join(FILE), text, || {
         let raw = read(&paths.config).map_err(|_| Storage)?;
         let saved = saved(paths)?;
         if revision(&raw, saved.as_deref()).as_ref() != expected.as_ref() {
@@ -610,20 +605,6 @@ dns: {upstream_dns: ['127.0.0.1:5353'], statistics_interval: 1, cache_enabled: f
         fs::write(&paths.config, ambiguous).unwrap();
         assert!(config::prepare(&paths, None).is_err());
         assert_eq!(fs::read_to_string(paths.work.join(FILE)).unwrap(), removed);
-    }
-
-    #[test]
-    fn existing_router_overrides_stay_in_place() {
-        let (_dir, paths) = fixture(CURRENT);
-        let old = paths.work.join(LEGACY_FILE);
-        persistence::publish(&old, "{}", None).unwrap();
-        let original = config::prepare(&paths, None).unwrap();
-        let (_, text) = change(&paths, &original, json!({"cache_size":4096}))
-            .unwrap()
-            .unwrap();
-        publish(&paths, original.revision.unwrap(), &text).unwrap();
-        assert_eq!(fs::read_to_string(old).unwrap(), text);
-        assert!(!paths.work.join(FILE).exists());
     }
 
     #[test]

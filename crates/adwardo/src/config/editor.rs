@@ -9,7 +9,7 @@ use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Config, EditError, List, MAX_CONFIG, Source, parse, persistence};
-use EditError::{Conflict, Invalid, ReadOnly};
+use EditError::{Conflict, Invalid};
 
 pub(crate) mod agh;
 mod profiles;
@@ -25,9 +25,6 @@ pub(crate) fn token(revision: Digest) -> String {
 }
 
 fn current(path: &Path, revision: Digest) -> Result<(String, Config), EditError> {
-    if !super::native_name(path) {
-        return Err(ReadOnly);
-    }
     let raw = persistence::current(path, revision)?;
     let config = parse(&raw).map_err(|_| Conflict)?;
     Ok((raw, config))
@@ -810,11 +807,13 @@ user_rules: ["! comment", "||deny.test^"]
             let input = format!("{{\"revision\":\"{}\",{part}}}", token(rev));
             assert_eq!(patch(&path, rev, input.as_bytes()), Err(Invalid), "{part}");
         }
-        let other = temp.path().join("AdGuardHome.yaml");
-        fs::write(&other, BASE).unwrap();
         let request = body(BASE, json!({"history":{"statistics":true}}));
-        assert_eq!(read(&other, rev), Err(ReadOnly));
-        assert_eq!(patch(&other, rev, &request), Err(ReadOnly));
+        for name in ["AdGuardHome.yaml", "Adwardo.example.yaml"] {
+            let other = temp.path().join(name);
+            fs::write(&other, BASE).unwrap();
+            assert_eq!(read(&other, rev), Err(EditError::ReadOnly));
+            assert_eq!(patch(&other, rev, &request), Err(EditError::ReadOnly));
+        }
         fs::write(&path, format!("{BASE}# pending manual save\n")).unwrap();
         assert_eq!(read(&path, rev), Err(Conflict));
         assert_eq!(patch(&path, rev, &request), Err(Conflict));

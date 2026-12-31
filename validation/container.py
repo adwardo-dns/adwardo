@@ -35,7 +35,6 @@ def run():
     env = dict(os.environ, ADWARDO_DNS_IP=HOST, ADWARDO_DNS_PORT=str(port),
                ADWARDO_HTTP_PORT=str(web))
     env.pop("ADWARDO_UPSTREAM", None)
-    env.pop("RUSTGUARD_UPSTREAM", None)
 
     def compose(*args):
         command = ["docker", "compose", "--env-file", os.devnull, "-f", root / "compose.yaml",

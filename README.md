@@ -1,4 +1,9 @@
-# Adwardo
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/adwardo/ui/src/brand/adwardo-velocity-on-dark.svg">
+    <img alt="Adwardo" src="crates/adwardo/ui/src/brand/adwardo-velocity-on-light.svg" width="256" height="60">
+  </picture>
+</h1>
 
 [github.com/adwardo-dns/adwardo](https://github.com/adwardo-dns/adwardo)
 
@@ -32,14 +37,6 @@ For a **single LAN client trial**, set `ADWARDO_DNS_IP` to an assigned private I
 - The image passes `--container` to permit `0.0.0.0` inside the isolated bridge. Keep host networking off. Other containers on the same network can reach those listeners. The initial DNS allowlist covers IPv4 loopback and private IPv4 networks. Narrow it under **Clients** after checking the source address visible to Adwardo. The internal wildcard DNS port is reserved, so use a different upstream port.
 - Before the first start, set `ADWARDO_UPSTREAM` to one IP-based endpoint to replace the Cloudflare pair. Later changes go through **DNS settings** or the YAML file. For [encrypted forwarding](#encrypted-upstreams), configure DoT or DoH. Changing the environment never overrides a saved configuration.
 - The health check fetches the local dashboard. Use the DNS checks above to verify actual filtering. `docker compose logs adwardo` shows startup errors without printing the generated password.
-
-### Upgrading from RustGuard
-
-Adwardo reads and edits an existing `RustGuard.yaml` in place. It also reuses `.rustguard/` and `RustGuard.overrides.json`. If both names exist for any of these, the Adwardo name takes precedence. Keep the same work directory. Existing credentials, upstreams and saved rules stay in effect. Fresh installations use `Adwardo.yaml`, `.adwardo/` and `Adwardo.overrides.json`.
-
-For Docker, stop the old project with `docker compose down` from its original directory. **Keep the data volume.** Copy the old `.env` if present and use the original Compose project name so the new service mounts the same volume. For example, after loading the new ARM64 image, run `docker compose -p rustguard-docker-arm64 up -d --no-build --wait` if that was your original project name. Set `COMPOSE_PROJECT_NAME` in `.env` to make the selection persistent. The service is now `adwardo`. Existing `RUSTGUARD_*` environment settings remain fallbacks for the corresponding `ADWARDO_*` variables.
-
-On the router, the old trial still uses `/control/rustguard/`. New builds accept that bookmark and `/control/adwardo/` with the same GL.iNet login. Refresh a tab opened before an upgrade.
 
 ## Local trial
 
@@ -237,7 +234,7 @@ To review a partial import, use a separate working directory prepared with the l
 - Unknown fields can be skipped. Unsupported **values** in known fields still fail validation. This includes unsupported upstream protocols, invalid listeners, missing credentials and unavailable list caches. Adwardo never substitutes an upstream or relaxes listener restrictions for migration.
 - Partial import accepts one YAML document with simple field names. It rejects duplicate keys, aliases, anchors and explicit tags. If any fields are skipped it writes fresh YAML without comments. Otherwise it keeps the original bytes. Startup, reload and API edits always use strict validation.
 
-You can still use `-c` to run a supported file directly. Native API saves require a regular, writable file named `Adwardo.yaml` or the legacy `RustGuard.yaml` with no symbolic or hard links. A file named `AdGuardHome.yaml` remains read-only. Avoid editing the file during a save. Adwardo checks for pending changes before writing and again before replacement. If you have edited the file manually, reload with SIGHUP or restart for listener or user changes.
+You can still use `-c` to run a supported file directly. Native API saves require a regular, writable file named `Adwardo.yaml` with no symbolic or hard links. Other filenames, including `AdGuardHome.yaml`, are read-only. Avoid editing the file during a save. Adwardo checks for pending changes before writing and again before replacement. If you have edited the file manually, reload with SIGHUP or restart for listener or user changes.
 
 ### DNS access and rate limits
 

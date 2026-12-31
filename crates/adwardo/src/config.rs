@@ -25,37 +25,12 @@ use storage::{Checks, Input, Plan};
 use subscriptions::{Batch, Mode, Source};
 
 pub const FILE_NAME: &str = "Adwardo.yaml";
-const LEGACY_NAME: &str = "RustGuard.yaml";
 pub const MAX_CONFIG: u64 = 2 * 1024 * 1024;
 const USER_RULES: u64 = 0;
 
 pub fn missing(path: &Path) -> bool {
     path.symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-}
-
-// Keep existing trial volumes editable in place. A dangling symlink or an
-// unreadable file must never trigger first-run setup under another name.
-pub fn data_path(work: &Path, name: &str, old_name: &str) -> PathBuf {
-    let path = work.join(name);
-    if missing(&path) {
-        let old = work.join(old_name);
-        if !missing(&old) {
-            return old;
-        }
-    }
-    path
-}
-
-pub fn native_config(work: &Path) -> PathBuf {
-    data_path(work, FILE_NAME, LEGACY_NAME)
-}
-
-fn native_name(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(|n| n.to_str()),
-        Some(FILE_NAME | LEGACY_NAME)
-    )
 }
 
 #[derive(Clone)]

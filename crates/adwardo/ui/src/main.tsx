@@ -5,6 +5,8 @@ import { api, authorize, forgetCredentials, readPage, routerLogin, startRouterSe
 import { Dashboard, Icon, time } from "./shared"
 import { Overview, Queries } from "./monitor"
 import { Clients, Filters, History, Resolver } from "./settings"
+import logoOnDark from "./brand/adwardo-velocity-on-dark.svg?inline"
+import logoOnLight from "./brand/adwardo-velocity-on-light.svg?inline"
 
 const views = {
   overview: ["Overview", "grid"],
@@ -38,8 +40,8 @@ window.addEventListener("pageshow", event => {
   if (event.persisted) signOut()
 })
 
-function Brand() {
-  return <div className="brand"><Icon name="mark"/>Adwardo</div>
+function Brand({onDark = false}: {onDark?: boolean}) {
+  return <img className="brand" src={onDark ? logoOnDark : logoOnLight} alt="Adwardo" width="512" height="120"/>
 }
 
 function RouterNotice({message}: {message: string}) {
@@ -262,7 +264,7 @@ function App() {
   return <Dashboard.Provider value={{busy, dirty, setDirty, notify, run, navigate, refresh, clear}}>
     <div id="app" aria-busy={busy || undefined}>
       <aside>
-        <Brand/>
+        <Brand onDark/>
         <nav aria-label="Main">
           <small>Monitor</small>
           {nav("overview")}

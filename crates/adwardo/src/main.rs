@@ -132,12 +132,12 @@ fn start() -> Result<()> {
             if glinet {
                 work.join("config.yaml")
             } else {
-                config::native_config(&work)
+                work.join(config::FILE_NAME)
             }
         }),
         scratch: scratch
             .or_else(|| temporary.as_ref().map(|dir| dir.path().to_owned()))
-            .unwrap_or_else(|| config::data_path(&work, ".adwardo", ".rustguard")),
+            .unwrap_or_else(|| work.join(".adwardo")),
         work,
     };
     if init {
