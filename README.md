@@ -13,18 +13,24 @@ Adwardo is licensed under the [MIT license](LICENSE). The Rust implementation us
 
 ## Docker Compose
 
-From the project root, run these commands on the Docker host. The [image](Dockerfile) builds the Rust server and the embedded React dashboard. Only Docker with a current Compose plugin is needed on the host.
+From the project root, run these commands on the Docker host. The [image](Dockerfile) packages the statically linked server and embedded dashboard in a `scratch` image. Only Docker with a current Compose plugin is needed on the host.
 
 ```sh
 docker compose up -d --build --wait
-docker compose exec adwardo cat /data/initial-password
+docker compose exec adwardo adwardo --show-initial-password
 ```
 
 To use a [published image](#checks-and-container-releases), set `ADWARDO_IMAGE=ghcr.io/adwardo-dns/adwardo:<version>` in the project’s `.env` file. Replace `<version>` with a published version without the leading `v`. Docker selects AMD64 or ARM64 automatically. Run `docker compose up -d --no-build --pull always --wait` on first start and after changing versions. Keep the same Compose project and data volume. Unset `ADWARDO_IMAGE` to return to local builds.
 
 With a prebuilt trial archive, extract the matching `adwardo-docker-arm64.tar.gz` or `adwardo-docker-amd64.tar.gz` on the host. Enter its directory, run `docker load -i adwardo.tar`, then use `docker compose up -d --no-build --wait` instead of the build command. Use the same password command on first start.
 
-Sign in as `admin` at [http://127.0.0.1:3000/](http://127.0.0.1:3000/). Use a private terminal. For a remote host, run `ssh -N -L 3000:127.0.0.1:3000 user@your-host` from your computer and open the same URL. After saving the password and verifying the login, remove the plaintext copy with `docker compose exec adwardo rm /data/initial-password`. The bcrypt hash stays in `/data/Adwardo.yaml`.
+Sign in as `admin` at [http://127.0.0.1:3000/](http://127.0.0.1:3000/). Use a private terminal. For a remote host, run `ssh -N -L 3000:127.0.0.1:3000 user@your-host` from your computer and open the same URL. After saving the password and verifying the login, remove the plaintext copy. The bcrypt hash stays in `/data/Adwardo.yaml`.
+
+```sh
+docker compose exec adwardo adwardo --remove-initial-password
+```
+
+The first `adwardo` names the Compose service and the second runs the binary. The image has no shell or BusyBox utilities. When upgrading, remove any old `wget` health check from your Compose file so Docker uses the image’s built-in check. Keep the existing data volume.
 
 The [Compose file](compose.yaml) publishes DNS on host loopback port 1053 over UDP and TCP. New instances forward to [Cloudflare](https://developers.cloudflare.com/1.1.1.1/ip-addresses/) over **plain DNS** using `1.1.1.1` and `1.0.0.1`. There are no lists enabled initially. Under **Filters**, add a subscription or save `||probe.test^$dnsrewrite=192.0.2.42` as a custom rule. Both checks below should return `192.0.2.42` with that rule. Remove it after testing.
 
@@ -38,15 +44,17 @@ For a **single LAN client trial**, set `ADWARDO_DNS_IP` to an assigned private I
 - The container runs as UID/GID 65532 with a read-only root filesystem. The named volume at `/data` holds the config, local files and subscription cache. Keep that volume and the Compose project name when updating. `docker compose down` retains the volume. Adding `--volumes` deletes the data.
 - The image passes `--container` to permit `0.0.0.0` inside the isolated bridge. Keep host networking off. Other containers on the same network can reach those listeners. The initial DNS allowlist covers IPv4 loopback and private IPv4 networks. Narrow it under **Clients** after checking the source address visible to Adwardo. The internal wildcard DNS port is reserved, so use a different upstream port.
 - Before the first start, set `ADWARDO_UPSTREAM` to one IP-based endpoint to replace the Cloudflare pair. Later changes go through **DNS settings** or the YAML file. For [encrypted forwarding](#encrypted-upstreams), configure DoT or DoH. Changing the environment never overrides a saved configuration.
-- The health check fetches the local dashboard. Use the DNS checks above to verify actual filtering. `docker compose logs adwardo` shows startup errors without printing the generated password.
+- The image runs `adwardo --healthcheck` against the dashboard at `127.0.0.1:3000` inside the container. Use the DNS checks above to verify actual filtering. `docker compose logs adwardo` shows startup errors without printing the generated password.
 
 ### Checks and container releases
 
 [GitHub Actions](.github/workflows/ci.yml) checks pull requests, pushes to `main`, manual runs and published GitHub releases. It checks version consistency and runs rustfmt, Clippy, workspace and dashboard tests, and the DNS, settings, history and GL.iNet integration suites. Cargo builds the dashboard with TypeScript and Vite. Separate Linux AMD64 and ARM64 jobs build the image and [test it through Compose](validation/container.py) on each architecture.
 
-For user-facing changes, [add a changeset](.changeset/README.md). After checks pass on `main`, the bot collects pending changes in one version PR. Merging it updates the workspace version and changelog without creating a tag or publishing a release.
+For every change that affects a release artifact, [add a changeset](.changeset/README.md). After checks pass on `main`, the bot collects pending changes in one version PR. Merging it updates the workspace version and changelog without creating a tag or publishing a release.
 
 Only a published [GitHub release](https://github.com/adwardo-dns/adwardo/releases) can publish images. Use a tag matching the workspace version, for example `v0.1.0` for `0.1.0`. After all checks pass, the release job uploads the tested images to `ghcr.io/adwardo-dns/adwardo` with `-amd64` and `-arm64` suffixes and combines them under the version tag. Only the current stable release updates `latest`. A tag push alone does not publish an image.
+
+Each image carries [OCI labels](https://github.com/opencontainers/image-spec/blob/main/annotations.md#pre-defined-annotation-keys) for the name, description, project URL, documentation, source, license and version. CI adds the Git revision and build time. The release index shares the labels common to both architectures so [GHCR can display the description](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#adding-a-description-to-multi-arch-images). Inspect the labels on a running container with `docker inspect --format '{{json .Config.Labels}}' "$(docker compose ps -q adwardo)"`.
 
 Image publication uses GitHub’s built-in token. On first publication, check [package visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images) before expecting anonymous pulls.
 

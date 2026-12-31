@@ -2,7 +2,7 @@
 //! YAML, including rule spelling, comments and user credentials.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,9 @@ use serde::Deserialize;
 use tempfile::NamedTempFile;
 
 use super::{MAX_CONFIG, Paths, Policy, check_input, parse, read};
+
+const PASSWORD_FILE: &str = "initial-password";
+const PASSWORD_BYTES: usize = 18;
 
 pub(super) fn revision(raw: &str) -> Digest {
     digest::digest(&SHA256, raw.as_bytes())
@@ -105,7 +108,7 @@ pub fn first_run(paths: &Paths) -> crate::Result<PathBuf> {
         None => None,
     };
     let (raw, password) = initial_config(paths, upstream.as_deref())?;
-    let path = paths.work.join("initial-password");
+    let path = paths.work.join(PASSWORD_FILE);
     // Publish the login first so a crash cannot leave an inaccessible dashboard.
     publish(&path, &format!("{password}\n"), None)
         .map_err(|_| "cannot create initial-password, check for an existing file or unwritable work directory")?;
@@ -114,6 +117,42 @@ pub fn first_run(paths: &Paths) -> crate::Result<PathBuf> {
         return Err(error);
     }
     Ok(path)
+}
+
+pub fn initial_password(work: &Path, remove: bool) -> crate::Result<()> {
+    use rustix::fs::{Mode, OFlags};
+
+    let path = work.join(PASSWORD_FILE);
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut file = File::from(
+        rustix::fs::open(&path, flags, Mode::empty())
+            .map_err(|_| "cannot open initial-password in the current directory")?,
+    );
+    let info = file.metadata()?;
+    let mut bytes = [0; PASSWORD_BYTES * 4 / 3 + 1];
+    if !info.is_file()
+        || info.nlink() != 1
+        || info.mode() & 0o077 != 0
+        || info.len() != bytes.len() as u64
+    {
+        return Err("expected a private initial-password file".into());
+    }
+    file.read_exact(&mut bytes)?;
+    let Some(password) = bytes.strip_suffix(b"\n") else {
+        return Err("invalid initial-password file".into());
+    };
+    if BASE64_URL_SAFE_NO_PAD
+        .decode_slice(password, &mut [0; PASSWORD_BYTES])
+        .is_err()
+    {
+        return Err("invalid initial-password file".into());
+    }
+    if remove {
+        std::fs::remove_file(path)?;
+    } else {
+        std::io::stdout().lock().write_all(&bytes)?;
+    }
+    Ok(())
 }
 
 pub fn initialize(paths: &Paths, upstream: Option<&str>) -> crate::Result<String> {
@@ -137,7 +176,7 @@ fn initial_config(paths: &Paths, upstream: Option<&str>) -> crate::Result<(Strin
         }
         Some(_) => upstream.as_slice(),
     };
-    let mut bytes = [0; 18];
+    let mut bytes = [0; PASSWORD_BYTES];
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| "cannot generate admin password")?;

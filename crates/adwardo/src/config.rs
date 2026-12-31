@@ -17,7 +17,9 @@ pub mod editor;
 pub mod glinet;
 mod partial;
 mod persistence;
-pub use persistence::{EditError, first_run, import, initialize, preview, save_access};
+pub use persistence::{
+    EditError, first_run, import, initial_password, initialize, preview, save_access,
+};
 mod storage;
 mod subscriptions;
 use storage::{Checks, Input, Plan};

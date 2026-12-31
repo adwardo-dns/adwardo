@@ -32,6 +32,9 @@ adwardo [options]
       --scratch-dir PATH  Private list storage (default WORK/.adwardo)
       --init-config       Create a private local dashboard and DNS config interactively
       --container         Allow IPv4 wildcard listeners inside an isolated container
+      --healthcheck       Check the dashboard at 127.0.0.1:3000 and exit
+      --show-initial-password    Print ./initial-password (standalone)
+      --remove-initial-password  Delete ./initial-password (standalone)
       --check-config      Validate config and lists or preview an import without saving
       --import-config PATH  Validate and copy to WORK/Adwardo.yaml, then exit
       --allow-partial     With --import-config, skip and report unknown settings
@@ -55,6 +58,7 @@ fn main() -> ExitCode {
 
 fn start() -> Result<()> {
     let mut args = env::args_os().skip(1);
+    let standalone = args.len() == 1;
     let mut work = env::current_dir()?;
     let mut config = None;
     let mut scratch = None;
@@ -77,6 +81,14 @@ fn start() -> Result<()> {
             Some("--scratch-dir") => scratch = Some(path()?),
             Some("--glinet") => glinet = true,
             Some("--container") => container = true,
+            Some("--healthcheck") => return healthcheck(),
+            // Only explicit local invocations may read or remove the first-run file.
+            Some("--show-initial-password") if standalone => {
+                return config::initial_password(&work, false);
+            }
+            Some("--remove-initial-password") if standalone => {
+                return config::initial_password(&work, true);
+            }
             Some("--no-check-update") => {}
             Some("-l" | "--logfile") => {
                 if args.next().is_none_or(|value| value != "syslog") {
@@ -208,6 +220,22 @@ fn start() -> Result<()> {
     let result = runtime.block_on(run(paths, initial));
     runtime.shutdown_timeout(Duration::from_secs(3));
     result
+}
+
+fn healthcheck() -> Result<()> {
+    let response = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .new_agent()
+        .get("http://127.0.0.1:3000/")
+        .header("Accept-Encoding", "gzip")
+        .call()?;
+    if response.status() != hyper::StatusCode::OK {
+        return Err("dashboard health check failed".into());
+    }
+    Ok(())
 }
 
 fn setup(paths: &Paths) -> Result<()> {

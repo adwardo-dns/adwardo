@@ -44,6 +44,19 @@ def setup(binary):
         result = subprocess.run(command, env=env, capture_output=True, timeout=10)
         check(result.returncode and not path.exists() and secret.read_bytes() == b"existing",
               "existing password file replaced")
+        for flag in ("--show-initial-password", "--remove-initial-password"):
+            result = subprocess.run([command[0], flag], cwd=work, capture_output=True, timeout=5)
+            check(result.returncode and not result.stdout and secret.read_bytes() == b"existing",
+                  "unexpected file displayed or removed")
+        secret.unlink()
+        other = work / "other"
+        other.write_bytes(b"x" * 24 + b"\n")
+        other.chmod(0o600)
+        secret.symlink_to(other)
+        for flag in ("--show-initial-password", "--remove-initial-password"):
+            result = subprocess.run([command[0], flag], cwd=work, capture_output=True, timeout=5)
+            check(result.returncode and not result.stdout and secret.is_symlink(),
+                  "linked password file displayed or removed")
         secret.unlink()
         init = command + ["--init-config"]
         for flags in ([], ["--glinet"], ["--check-config"], ["-c", str(path)]):

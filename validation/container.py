@@ -3,11 +3,13 @@
 import base64
 import contextlib
 import http.client
+import io
 import json
 import os
 import secrets
 import socket
 import subprocess
+import tarfile
 from pathlib import Path
 
 from server import HOST, NXDOMAIN, OLD, check, frame, receive_frame, request, sockets, verify
@@ -41,8 +43,24 @@ def run():
                    "-p", project, *args]
         return subprocess.check_output(command, env=env, timeout=90)
 
-    def inside(*args):
-        return compose("exec", "-T", "adwardo", *args)
+    def adwardo(*args):
+        return compose("exec", "-T", "adwardo", "adwardo", *args)
+
+    def data_files(container):
+        # Inspect the test volume without a shell or tools in the runtime image.
+        data = subprocess.check_output(["docker", "cp", f"{container}:/data", "-"], timeout=15)
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            directory = archive.getmember("data")
+            check(directory.isdir() and directory.mode == 0o700
+                  and directory.uid == directory.gid == 65532, "data directory permissions")
+            files = {}
+            for entry in archive:
+                if entry.name not in ("data/initial-password", "data/Adwardo.yaml"):
+                    continue
+                check(entry.uid == entry.gid == 65532, f"wrong owner for {entry.name}")
+                check(entry.isfile() and entry.mode == 0o600, "file permissions")
+                files[entry.name] = archive.extractfile(entry).read()
+            return files
 
     def api(auth=None, patch=None):
         headers = {"Content-Type": "application/json"}
@@ -59,40 +77,65 @@ def run():
     def start():
         compose("up", "-d", "--wait", "--wait-timeout", "45", "--no-build",
                 "--pull", "never", "--force-recreate")
+        container = compose("ps", "-q", "adwardo").decode().strip()
+        info, = json.loads(subprocess.check_output(["docker", "inspect", container], timeout=15))
+        check(info["Config"]["User"] == "65532:65532", "wrong runtime user")
+        check(info["State"]["Health"]["Status"] == "healthy", "image health check failed")
+        check(info["HostConfig"]["ReadonlyRootfs"], "writable root filesystem")
+        adwardo("--healthcheck")
         with contextlib.closing(http.client.HTTPConnection(HOST, web, timeout=5)) as dashboard:
             dashboard.request("GET", "/")
             page = dashboard.getresponse()
             check(page.status == 200 and b"<title>Adwardo " in page.read(), "wrong dashboard")
         api()
+        return container, info
 
     try:
-        start()
-        machine = inside("uname", "-m").decode().strip()
+        container, info = start()
+        labels = info["Config"]["Labels"]
+        for key in ("title", "description", "url", "documentation", "source", "licenses", "version"):
+            check(labels.get(f"org.opencontainers.image.{key}"), f"missing OCI label {key}")
+        version = labels["org.opencontainers.image.version"]
+        check(adwardo("--version").decode().strip() == f"adwardo {version}", "wrong OCI version")
+        image = info["Image"]
+        # A multi-platform image ID identifies the index, not the running variant.
+        variant = (info.get("ImageManifestDescriptor") or {}).get("platform")
+        if variant:
+            platform = f"{variant['os']}/{variant['architecture']}"
+        else:
+            platform = subprocess.check_output(
+                ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image],
+                timeout=15, text=True).strip()
         requested = env.get("DOCKER_DEFAULT_PLATFORM")
-        for platform, expected in (("linux/amd64", "x86_64"), ("linux/arm64", "aarch64")):
-            if requested == platform:
-                check(machine == expected, f"expected {platform}, got {machine}")
-        check(inside("id", "-u").strip() != b"0", "root user")
-        check(inside("stat", "-c", "%a", "initial-password", "Adwardo.yaml").split()
-              == [b"600", b"600"], "file permissions")
-        secret = inside("cat", "initial-password").strip()
+        if requested:
+            check(platform == requested, f"expected {requested}, got {platform}")
+        offline = subprocess.run(
+            ["docker", "run", "--rm", "--pull", "never", "--network", "none",
+             "--platform", platform, image, "--healthcheck"],
+            timeout=15, capture_output=True)
+        check(offline.returncode == 1 and not offline.stdout and b"Created " not in offline.stderr,
+              "health check without a listener must fail without initializing the server")
+        files = data_files(container)
+        secret = adwardo("--show-initial-password").strip()
+        check(secret == files["data/initial-password"].strip(), "wrong first-run password")
         check(len(secret) == 24 and secret not in compose("logs", "adwardo")
-              and secret not in inside("cat", "Adwardo.yaml"), "password handling")
+              and secret not in files["data/Adwardo.yaml"], "password handling")
         auth = "Basic " + base64.b64encode(b"admin:" + secret).decode()
         settings = api(auth)
         check(settings["upstream_dns"] == ["1.1.1.1", "1.0.0.1"], "wrong Cloudflare defaults")
         api(auth, dict(revision=settings["revision"], blocking_mode="nxdomain",
                        user_rules=["||blocked.test^", "||rewrite.test^$dnsrewrite=" + OLD]))
         dns(port)
-        saved = inside("sha256sum", "Adwardo.yaml")
-        inside("rm", "initial-password")
+        saved = data_files(container)["data/Adwardo.yaml"]
+        adwardo("--remove-initial-password")
         env["ADWARDO_UPSTREAM"] = "invalid-after-first-run"
-        start()
-        inside("test", "!", "-e", "initial-password")
-        check(inside("sha256sum", "Adwardo.yaml") == saved, "configuration changed")
+        container, _ = start()
+        files = data_files(container)
+        check("data/initial-password" not in files, "password file still present")
+        check(files["data/Adwardo.yaml"] == saved, "configuration changed")
         check(api(auth)["blocking_mode"] == "nxdomain", "lost saved settings")
         dns(port)
-        print(f"PASS {machine} Compose bootstrap, login, edits, UDP/TCP, volume and container recreation")
+        print(f"PASS {platform} health, bootstrap, login, edits, UDP/TCP, volume and container recreation")
     finally:
         compose("down", "--volumes")
 

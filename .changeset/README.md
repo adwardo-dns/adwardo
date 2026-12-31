@@ -12,15 +12,17 @@ pnpm changeset status --verbose
 Choose `patch` for fixes, `minor` for new features or `major` for breaking changes.
 Describe the user-visible effect and any action needed after upgrading.
 Commit the generated `.changeset/*.md` file with your change.
-Documentation and tooling changes can skip this step.
+Include a changeset whenever a change affects a release artifact, including Docker
+images and packaged files. See [AGENTS.md](../AGENTS.md) for the policy.
 
 ## Preparing a version
 
 After checks pass on `main`, [CI](../.github/workflows/ci.yml) runs `pnpm changesets-version`
 when changesets are pending. It updates one PR with the root `CHANGELOG.md`,
-`package.json`, `Cargo.toml` and `Cargo.lock`. All three crates inherit the workspace version.
+`package.json`, `Cargo.toml`, `Cargo.lock` and the version label in the [Dockerfile](../Dockerfile).
+All three crates inherit the workspace version.
 To preview the PR locally, run the same command in a disposable checkout.
-It consumes the pending notes and runs [the Cargo sync script](../scripts/sync-version.py)
+It consumes the pending notes and runs [the version sync script](../scripts/sync-version.py)
 with Python 3.11 or newer.
 
 Maintainers configure `CHANGESETS_TOKEN` as an Actions secret for a bot with read and write

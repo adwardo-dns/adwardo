@@ -1,4 +1,4 @@
-"""Keep the Cargo workspace on the version selected by Changesets."""
+"""Keep the Cargo workspace and Docker image on the version selected by Changesets."""
 
 import argparse
 import json
@@ -12,19 +12,27 @@ parser.add_argument("--check", action="store_true", help="fail on drift without 
 args = parser.parse_args()
 
 version = json.loads(Path("package.json").read_text())["version"]
-manifest = Path("Cargo.toml")
-text = manifest.read_text()
-current = tomllib.loads(text)["workspace"]["package"]["version"]
-if current != version:
+
+
+def sync_line(path, prefix):
+    # Preserve the rest of each file, including formatting and comments.
+    lines = path.read_text().splitlines(keepends=True)
+    matches = [line for line in lines if line.startswith(prefix)]
+    if len(matches) != 1:
+        raise SystemExit(f"Expected one version line in {path}")
+    line = matches[0]
+    current = json.loads(line.removeprefix(prefix))
+    if current == version:
+        return False
     if args.check:
-        raise SystemExit(f"Cargo.toml has {current}, expected {version} from package.json")
-    # Preserve the rest of the manifest, including formatting and comments.
-    lines = text.splitlines(keepends=True)
-    line = f'version = "{current}"\n'
-    if lines.count(line) != 1:
-        raise SystemExit("Expected one workspace version line in Cargo.toml")
-    lines[lines.index(line)] = f"version = {json.dumps(version)}\n"
-    manifest.write_text("".join(lines))
+        raise SystemExit(f"{path} has {current}, expected {version} from package.json")
+    lines[lines.index(line)] = f"{prefix}{json.dumps(version)}\n"
+    path.write_text("".join(lines))
+    return True
+
+
+sync_line(Path("Dockerfile"), "LABEL org.opencontainers.image.version=")
+if sync_line(Path("Cargo.toml"), "version = "):
     subprocess.run(["cargo", "update", "--workspace"], check=True)
 
 metadata = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])
