@@ -20,6 +20,8 @@ docker compose up -d --build --wait
 docker compose exec adwardo cat /data/initial-password
 ```
 
+To use a [published image](#checks-and-container-releases), set `ADWARDO_IMAGE=ghcr.io/adwardo-dns/adwardo:<version>` in the project’s `.env` file. Replace `<version>` with a published version without the leading `v`. Docker selects AMD64 or ARM64 automatically. Run `docker compose up -d --no-build --pull always --wait` on first start and after changing versions. Keep the same Compose project and data volume. Unset `ADWARDO_IMAGE` to return to local builds.
+
 With a prebuilt trial archive, extract the matching `adwardo-docker-arm64.tar.gz` or `adwardo-docker-amd64.tar.gz` on the host. Enter its directory, run `docker load -i adwardo.tar`, then use `docker compose up -d --no-build --wait` instead of the build command. Use the same password command on first start.
 
 Sign in as `admin` at [http://127.0.0.1:3000/](http://127.0.0.1:3000/). Use a private terminal. For a remote host, run `ssh -N -L 3000:127.0.0.1:3000 user@your-host` from your computer and open the same URL. After saving the password and verifying the login, remove the plaintext copy with `docker compose exec adwardo rm /data/initial-password`. The bcrypt hash stays in `/data/Adwardo.yaml`.
@@ -37,6 +39,14 @@ For a **single LAN client trial**, set `ADWARDO_DNS_IP` to an assigned private I
 - The image passes `--container` to permit `0.0.0.0` inside the isolated bridge. Keep host networking off. Other containers on the same network can reach those listeners. The initial DNS allowlist covers IPv4 loopback and private IPv4 networks. Narrow it under **Clients** after checking the source address visible to Adwardo. The internal wildcard DNS port is reserved, so use a different upstream port.
 - Before the first start, set `ADWARDO_UPSTREAM` to one IP-based endpoint to replace the Cloudflare pair. Later changes go through **DNS settings** or the YAML file. For [encrypted forwarding](#encrypted-upstreams), configure DoT or DoH. Changing the environment never overrides a saved configuration.
 - The health check fetches the local dashboard. Use the DNS checks above to verify actual filtering. `docker compose logs adwardo` shows startup errors without printing the generated password.
+
+### Checks and container releases
+
+[GitHub Actions](.github/workflows/ci.yml) checks pull requests, pushes to `main`, manual runs and published GitHub releases. It runs rustfmt, Clippy, workspace and dashboard tests, and the DNS, settings, history and GL.iNet integration suites. Cargo builds the dashboard with TypeScript and Vite. Separate Linux AMD64 and ARM64 jobs build the image and [test it through Compose](validation/container.py) on each architecture.
+
+Only a published [GitHub release](https://github.com/adwardo-dns/adwardo/releases) can publish images. Use a tag matching the workspace version, for example `v0.1.0` for `0.1.0`. After all checks pass, the release job uploads the tested images to `ghcr.io/adwardo-dns/adwardo` with `-amd64` and `-arm64` suffixes and combines them under the version tag. Only the current stable release updates `latest`. A tag push alone does not publish an image.
+
+The workflow uses GitHub’s built-in token. On first publication, check [package visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images) before expecting anonymous pulls.
 
 ## Local trial
 

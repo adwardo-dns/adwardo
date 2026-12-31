@@ -3,7 +3,7 @@ name: adwardo
 services:
   adwardo:
     build: .
-    image: adwardo:local
+    image: ${ADWARDO_IMAGE:-adwardo:local}
     pull_policy: never
     restart: unless-stopped
     read_only: true
