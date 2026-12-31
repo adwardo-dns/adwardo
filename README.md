@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-[github.com/adwardo-dns/adwardo](https://github.com/adwardo-dns/adwardo)
+[github.com/adwardo-dns/adwardo](https://github.com/adwardo-dns/adwardo) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · [Sponsor @danez](https://github.com/sponsors/danez)
 
 Adwardo is a DNS filtering server for 64-bit Linux and macOS. By default it runs **on loopback alongside an existing DNS service**. An [opt-in LAN trial](#dns-access-and-rate-limits) accepts private listener addresses with a client allowlist. It includes a forwarding resolver, the standalone RustFilter engine, opt-in filter subscriptions and an authenticated control API. The first release targets a lightweight router replacement with AdGuard Home (AGH) rule compatibility. It supports [DoH and DoT upstreams](#encrypted-upstreams). The [local dashboard](#dashboard) includes filtering controls, live settings changes and optional RAM-only history. An optional [AGH control API](#home-assistant) supports Home Assistant and access-list scripts. DHCP stays with the existing service.
 
