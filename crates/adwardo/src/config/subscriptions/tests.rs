@@ -5,7 +5,7 @@ use std::thread;
 
 use super::*;
 use crate::config::{Paths, check, prepare};
-use rustfilter::{Decision, Query, RecordType};
+use adwardo_filter::{Decision, Query, RecordType};
 
 const TAG: &str = "ETag: \"abc\"\r\nLast-Modified: Sun, 06 Nov 1994 08:49:37 GMT\r\n";
 
@@ -296,7 +296,7 @@ async fn offline_check_compares_cached_rules_with_custom_rules_without_refreshin
         reports.lists[&1].notices,
         [(
             2,
-            rustfilter::Notice::CompetingCname {
+            adwardo_filter::Notice::CompetingCname {
                 other_id: 0,
                 other_line: 1
             }

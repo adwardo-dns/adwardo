@@ -4,10 +4,10 @@ pub(super) use stats::Window;
 
 use super::Target;
 use crate::control::assets;
+use adwardo_dns::Stats;
 use http_body_util::Full;
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
-use rustdns::Stats;
 use serde_json::json;
 
 fn path(path: &str) -> &str {

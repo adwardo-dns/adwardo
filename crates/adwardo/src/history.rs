@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustdns::{Outcome, QueryEvent, QueryObserver};
+use adwardo_dns::{Outcome, QueryEvent, QueryObserver};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

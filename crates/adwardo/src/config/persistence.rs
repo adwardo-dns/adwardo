@@ -202,7 +202,7 @@ pub enum EditError {
 
 pub struct AccessChange {
     pub policy: Policy,
-    pub access: Arc<rustdns::Access>,
+    pub access: Arc<adwardo_dns::Access>,
     pub revision: Digest,
 }
 

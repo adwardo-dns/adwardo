@@ -2,8 +2,8 @@
 use std::net::IpAddr;
 use std::sync::atomic::Ordering::Relaxed;
 
+use adwardo_filter::{DnsDecision, ListKind, RecordType};
 use hyper::{Method, Request, StatusCode, body::Bytes, header::IF_MATCH};
-use rustfilter::{DnsDecision, ListKind, RecordType};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

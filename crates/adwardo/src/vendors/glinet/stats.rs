@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustdns::Stats;
+use adwardo_dns::Stats;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Default)]

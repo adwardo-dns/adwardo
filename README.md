@@ -7,7 +7,7 @@
 
 [github.com/adwardo-dns/adwardo](https://github.com/adwardo-dns/adwardo) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · [Sponsor @danez](https://github.com/sponsors/danez)
 
-Adwardo is a DNS filtering server for 64-bit Linux and macOS. By default it runs **on loopback alongside an existing DNS service**. For a [LAN trial](#dns-access-and-rate-limits), choose a listener address and limit access to your clients. It includes a forwarding resolver, the standalone RustFilter engine, opt-in filter subscriptions and an authenticated control API. The first release targets a lightweight router replacement with AdGuard Home (AGH) rule compatibility. It supports [DoH and DoT upstreams](#encrypted-upstreams). The [local dashboard](#dashboard) includes filtering controls, live settings changes and optional RAM-only history. An optional [AGH control API](#home-assistant) supports Home Assistant and access-list scripts. DHCP stays with the existing service.
+Adwardo is a DNS filtering server for 64-bit Linux and macOS. By default it runs **on loopback alongside an existing DNS service**. For a [LAN trial](#dns-access-and-rate-limits), choose a listener address and limit access to your clients. It includes a [forwarding resolver](crates/adwardo-dns/), a standalone [filtering engine](crates/adwardo-filter/), opt-in filter subscriptions and an authenticated control API. The first release targets a lightweight router replacement with AdGuard Home (AGH) rule compatibility. It supports [DoH and DoT upstreams](#encrypted-upstreams). The [local dashboard](#dashboard) includes filtering controls, live settings changes and optional RAM-only history. An optional [AGH control API](#home-assistant) supports Home Assistant and access-list scripts. DHCP stays with the existing service.
 
 Adwardo is licensed under the [MIT license](LICENSE). The Rust implementation uses public specifications, independently written tests and observed behavior. Only the separate [comparison tools](validation/) use AGH and Go.
 
@@ -354,7 +354,7 @@ An exception on the original question skips response checks. Otherwise Adwardo c
 
 For local lists and inline rules, the server compares the input bytes against the active files. It checks free scratch space for **all changed local inputs together** before staging the first local copy. Identical lists need no extra storage. After these checks, Adwardo builds each changed index while writing its private file. A failed reload keeps every active list and the old cache. Use an atomic rename for local updates so an open file remains stable. The server also checks byte counts and modification times while reading.
 
-On Linux, a streaming pass estimates index and pattern memory, adds space for new tmpfs files and leaves 2 MiB of headroom. It checks `MemAvailable` and visible cgroup v2 limits, allowing for reclaimable file cache. On macOS only scratch space is checked. These checks are estimates. Other processes can consume resources during a reload, and compiled patterns and active requests vary in cost. The checks apply to the server. Library callers can use `Engine::matches_bytes` and `rustfilter::estimated_memory` to plan their own updates.
+On Linux, a streaming pass estimates index and pattern memory, adds space for new tmpfs files and leaves 2 MiB of headroom. It checks `MemAvailable` and visible cgroup v2 limits, allowing for reclaimable file cache. On macOS only scratch space is checked. These checks are estimates. Other processes can consume resources during a reload, and compiled patterns and active requests vary in cost. The checks apply to the server. Library callers can use `Engine::matches_bytes` and `adwardo_filter::estimated_memory` to plan their own updates.
 
 ### Offline validation
 
@@ -369,7 +369,7 @@ Diagnostics give a filter ID and a one-based line number. Inline rules use ID 0.
 
 Overlap detection compares the same anchored literal name or a literal name matching a wildcard across lists. It considers end-anchored masks up to 253 bytes with ASCII targets and no client, tag, type or domain restrictions. It skips regexes, wildcard pairs and rewrite exceptions. It keeps up to 2,048 distinct literal names and 128 wildcard masks per configuration and warns if a limit is reached. The check flags possible conflicts without evaluating every exception or predicting the winning rule.
 
-Library callers can use one `rustfilter::ListChecker` per configuration and call `check` once per enabled list.
+Library callers can use one `adwardo_filter::ListChecker` per configuration and call `check` once per enabled list.
 
 ### Filter subscriptions
 
@@ -412,10 +412,12 @@ For a larger test, `sh trial-lists.sh` runs two local resolvers on ports 1053 an
 
 ## Use the library
 
-```rust
-use rustfilter::{Decision, Engine, ListKind, Query, RecordType};
+The `adwardo-filter` package provides standalone rule matching. The `adwardo-dns` package adds DNS forwarding. Rust imports use underscores, as in `adwardo_filter` and `adwardo_dns`.
 
-fn example(scratch: &std::path::Path) -> Result<(), rustfilter::Error> {
+```rust
+use adwardo_filter::{Decision, Engine, ListKind, Query, RecordType};
+
+fn example(scratch: &std::path::Path) -> Result<(), adwardo_filter::Error> {
     let engine = Engine::open(scratch)?;
     let rules = b"||ads.example^\n@@||static.ads.example^\n";
     let update = engine.replace(1, ListKind::Block, rules.as_slice())?;
@@ -478,13 +480,13 @@ The [DNS filtering syntax](https://adguard-dns.io/kb/general/dns-filtering-synta
 
 **DNS types.** The server compares numeric query types directly. A query with an unrecognized type cannot trigger a `dnstype=ANY` rule. `NSAP-PTR`, `NXNAME` and `RESINFO` work even when the DNS transport has no mnemonic for them. The pinned AGH version rejects `WKS`, `NSAP`, `A6`, `SINK`, `DSYNC`, `DOA` and numeric `TYPE…` selectors. Adwardo likewise skips a rule containing one of these selectors, including a negated selector.
 
-**Internationalized names.** Write `||xn--bcher-kva.test^` to cover `bücher.test` and its subdomains when clients use IDNA. RustFilter performs no IDNA conversion. A Unicode domain mask triggers a `--check-config` diagnostic. The standalone `lookup` API takes ASCII keys. On the DNS path, raw UTF-8 bytes use decimal escapes for wildcard and regex matching. A client sending those bytes can get a different answer from one sending punycode. Returned addresses still undergo filtering.
+**Internationalized names.** Write `||xn--bcher-kva.test^` to cover `bücher.test` and its subdomains when clients use IDNA. The filter engine performs no IDNA conversion. A Unicode domain mask triggers a `--check-config` diagnostic. The standalone `lookup` API takes ASCII keys. On the DNS path, raw UTF-8 bytes use decimal escapes for wildcard and regex matching. A client sending those bytes can get a different answer from one sending punycode. Returned addresses still undergo filtering.
 
 Use punycode for CNAME targets. A literal UTF-8 CNAME target produces `SERVFAIL`. PTR, MX, SRV, HTTPS and SVCB records preserve valid UTF-8 target bytes. Empty comma-separated modifier fields are ignored. A network mask shorter than three bytes needs a selector such as `dnstype`. For example, `*$dnstype=A` is valid and `*$important` is rejected.
 
 **Regex compatibility.** The filter translates a subset of [Go regexp syntax](https://pkg.go.dev/regexp/syntax) into bounded byte regexes. It handles literal hyphens and ranges in character classes and treats malformed counts such as `{01,3}` as literal text. It rejects backreferences, lookaround, stacked quantifiers, Rust-only flags and abbreviated script names such as `\p{Latn}`. An explicit repetition count or the product of nested counts cannot exceed 1,000. Use `\p{Latin}` and plain literals or braced hex escapes such as `\x{61}` for consistent results with the pinned server. Browser rules, persisted indexes and some AdGuard syntax remain unsupported.
 
-**Limits per list.** RustFilter accepts up to 4,194,304 indexed names and 8,192 complex rules within 1 MiB of complex rule text. Files use 32-bit byte offsets. Each line can occupy 8,192 bytes including delimiters. Pattern text is capped at 2,048 bytes. A lookup can collect up to 4,096 hosts and rewrite contributions.
+**Limits per list.** The filter engine accepts up to 4,194,304 indexed names and 8,192 complex rules within 1 MiB of complex rule text. Files use 32-bit byte offsets. Each line can occupy 8,192 bytes including delimiters. Pattern text is capped at 2,048 bytes. A lookup can collect up to 4,096 hosts and rewrite contributions.
 
 The estimated regex budget is **32 MiB per list**. The number of regexes that fit depends on their compiled programs, index keys, rule text and search caches. An over-budget update leaves the previous list active. Process memory can exceed that amount during reload or with multiple lists.
 

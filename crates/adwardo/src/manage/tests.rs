@@ -51,11 +51,11 @@ async fn access_edits_keep_cached_answers_across_config_layouts() {
         )
         .unwrap();
         let mut live = Arc::new(config::prepare(&paths, None).unwrap());
-        let stats = Arc::new(rustdns::Stats::default());
+        let stats = Arc::new(adwardo_dns::Stats::default());
         let active = Arc::new(RwLock::new(
             crate::build_resolver(&live, &stats).await.unwrap(),
         ));
-        let server = rustdns::Server::bind(&live.bind.dns, 8).await.unwrap();
+        let server = adwardo_dns::Server::bind(&live.bind.dns, 8).await.unwrap();
         let (stop, shutdown) = watch::channel(false);
         let serving = tokio::spawn(server.serve(active.clone(), shutdown));
         let control = Control::new(

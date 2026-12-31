@@ -1,8 +1,8 @@
 use std::net::Ipv4Addr;
 
+use adwardo_filter::ListKind;
 use hickory_proto::op::{MessageType, Query as Question};
 use hickory_proto::rr::rdata::SOA;
-use rustfilter::ListKind;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::time::timeout;
 

@@ -1,12 +1,12 @@
 use std::io;
 
+use adwardo_filter::{RewriteRecord, ServiceBinding, ServiceParam};
 use hickory_proto::op::Message;
 use hickory_proto::rr::rdata::svcb::{
     Alpn, EchConfigList, IpHint, Mandatory, SvcParamKey, SvcParamValue, Unknown,
 };
 use hickory_proto::rr::rdata::{A, AAAA, HTTPS, MX, PTR, SRV, SVCB, TXT};
 use hickory_proto::rr::{Name, RData, RecordType};
-use rustfilter::{RewriteRecord, ServiceBinding, ServiceParam};
 
 // RFC 4035 §3.2.1. DO was added only on the upstream leg. Keep explicitly
 // requested DNSSEC answers, but remove proofs before filtering or caching.

@@ -17,8 +17,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
-use rustdns::{Active, Resolver, Server, Stats};
-use rustfilter::Notice;
+use adwardo_dns::{Active, Resolver, Server, Stats};
+use adwardo_filter::Notice;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, watch};

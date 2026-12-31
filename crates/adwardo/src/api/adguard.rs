@@ -3,12 +3,12 @@ mod catalog;
 
 use std::sync::atomic::Ordering::Relaxed;
 
+use adwardo_filter::ListKind;
 use hyper::{
     Method, Request, StatusCode,
     body::Bytes,
     header::{HeaderValue, IF_MATCH},
 };
-use rustfilter::ListKind;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -87,7 +87,7 @@ pub(super) fn route<B>(ctx: &Context, catalog: &Catalog, req: &Request<B>, path:
     Route::Command(Operation::Adguard(action))
 }
 
-fn stats(stats: &rustdns::Stats) -> Route {
+fn stats(stats: &adwardo_dns::Stats) -> Route {
     let total = stats.queries.load(Relaxed);
     let avg = stats.elapsed_us.load(Relaxed) as f64 / total.max(1) as f64 / 1e6;
     Route::json(json!({
@@ -193,7 +193,7 @@ mod tests {
         let context = Context {
             bind: &live.bind,
             policy: &live.policy,
-            stats: &rustdns::Stats::default(),
+            stats: &adwardo_dns::Stats::default(),
             start_time: 0,
         };
         let path = "/control/access/set";

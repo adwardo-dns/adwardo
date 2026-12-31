@@ -18,6 +18,8 @@ checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 name = "adwardo"
 version = "0.0.0"
 dependencies = [
+ "adwardo-dns",
+ "adwardo-filter",
  "base64",
  "bcrypt",
  "flate2",
@@ -26,8 +28,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ring",
- "rustdns",
- "rustfilter",
  "rustix",
  "rustls",
  "serde",
@@ -36,6 +36,38 @@ dependencies = [
  "tempfile",
  "tokio",
  "ureq",
+]
+
+[[package]]
+name = "adwardo-dns"
+version = "0.0.0"
+dependencies = [
+ "adwardo-filter",
+ "hickory-proto",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "if-addrs",
+ "ipnet",
+ "rcgen",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
+name = "adwardo-filter"
+version = "0.0.0"
+dependencies = [
+ "aho-corasick",
+ "base64",
+ "ipnet",
+ "psl2",
+ "regex-automata",
+ "regex-syntax",
+ "tempfile",
 ]
 
 [[package]]
@@ -1014,38 +1046,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "rustdns"
-version = "0.0.0"
-dependencies = [
- "hickory-proto",
- "http-body-util",
- "hyper",
- "hyper-util",
- "if-addrs",
- "ipnet",
- "rcgen",
- "rustfilter",
- "socket2",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
-]
-
-[[package]]
-name = "rustfilter"
-version = "0.0.0"
-dependencies = [
- "aho-corasick",
- "base64",
- "ipnet",
- "psl2",
- "regex-automata",
- "regex-syntax",
- "tempfile",
 ]
 
 [[package]]

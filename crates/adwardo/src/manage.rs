@@ -1,8 +1,8 @@
 //! Control requests join the same single writer as SIGHUP and timed updates.
 use std::sync::{Arc, Weak};
 
+use adwardo_dns::{Active, Resolver};
 use hyper::body::Bytes;
-use rustdns::{Active, Resolver};
 use tokio::task::spawn_blocking;
 
 use crate::api::{self, Command, Operation};

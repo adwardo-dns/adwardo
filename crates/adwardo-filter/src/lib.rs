@@ -67,7 +67,7 @@ pub struct ListStats {
     pub indexed_names: usize,
     pub patterns: usize,
     /// A final anchored mask or exception that some file readers can miss.
-    /// RustFilter applies it normally, so this is separate from invalid rules.
+    /// The filter engine applies it normally, so this is separate from invalid rules.
     pub final_mask_without_newline: Option<u64>,
 }
 

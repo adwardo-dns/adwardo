@@ -4,9 +4,9 @@ pub mod native;
 
 use std::sync::Arc;
 
+use adwardo_dns::Stats;
+use adwardo_filter::ListKind;
 use hyper::{Request, StatusCode, body::Bytes, header::HeaderValue};
-use rustdns::Stats;
-use rustfilter::ListKind;
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 

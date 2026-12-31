@@ -490,10 +490,10 @@ pub(super) fn apply(
         && !rules.is_empty()
         && *rules != config.user_rules
     {
-        let report = rustfilter::ListChecker::default()
+        let report = adwardo_filter::ListChecker::default()
             .check(
                 super::USER_RULES,
-                rustfilter::ListKind::Custom,
+                adwardo_filter::ListKind::Custom,
                 rules.join("\n").as_bytes(),
             )
             .map_err(|_| Invalid)?;

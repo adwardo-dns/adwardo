@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use adwardo_dns::Settings;
+use adwardo_filter::{Counts, Engine, ListKind};
 use hyper::body::Bytes;
-use rustdns::Settings;
-use rustfilter::{Counts, Engine, ListKind};
 use serde::Deserialize;
 
 use crate::{
@@ -166,9 +166,9 @@ impl Clients {
         "user_child",
     ];
 
-    fn build(self, global: bool) -> Result<rustdns::Clients> {
+    fn build(self, global: bool) -> Result<adwardo_dns::Clients> {
         let mut names = BTreeSet::new();
-        let mut clients = rustdns::Clients::new(global);
+        let mut clients = adwardo_dns::Clients::new(global);
         for client in self.persistent {
             if !names.insert(client.name.clone()) {
                 return Err("duplicate persistent client name".into());
@@ -239,12 +239,12 @@ struct Dns {
 }
 
 impl Dns {
-    fn access(&self) -> Result<Arc<rustdns::Access>> {
+    fn access(&self) -> Result<Arc<adwardo_dns::Access>> {
         let non_loopback = self
             .bind_hosts
             .as_ref()
             .is_some_and(|ips| ips.iter().any(|ip| !ip.to_canonical().is_loopback()));
-        Ok(Arc::new(rustdns::Access::new(
+        Ok(Arc::new(adwardo_dns::Access::new(
             &self.allowed_clients,
             &self.disallowed_clients,
             &self.blocked_hosts,
@@ -616,7 +616,7 @@ fn load(
         blocking_mode: filtering.blocking_mode.unwrap_or_else(|| "default".into()),
         blocked_response_ttl: filtering.blocked_response_ttl.unwrap_or(10),
     };
-    rustdns::validate(&settings, &bind.dns)?;
+    adwardo_dns::validate(&settings, &bind.dns)?;
     let mut engine = match previous {
         Some(live) => live.engine.fork()?,
         None => Engine::open(&paths.scratch)?,
@@ -835,7 +835,7 @@ mod tests {
 
     #[test]
     fn reordering_unchanged_files_switches_only_the_new_snapshot() {
-        use rustfilter::{Answer, DnsDecision, Query, RecordType};
+        use adwardo_filter::{Answer, DnsDecision, Query, RecordType};
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
         for (id, code) in [(19, "REFUSED"), (3, "NXDOMAIN")] {

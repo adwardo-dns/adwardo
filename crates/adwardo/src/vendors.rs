@@ -3,12 +3,12 @@ mod glinet;
 
 use std::path::{Path, PathBuf};
 
+use adwardo_dns::Stats;
 use http_body_util::Full;
 use hyper::{
     Method, Request, Response,
     header::{CACHE_CONTROL, WWW_AUTHENTICATE},
 };
-use rustdns::Stats;
 
 use crate::auth::{Provider, local::User};
 use crate::config::{self, Paths};

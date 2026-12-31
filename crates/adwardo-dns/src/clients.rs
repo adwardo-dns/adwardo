@@ -3,8 +3,8 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use adwardo_filter::{DnsDecision, Engine, Query, RecordType};
 use ipnet::IpNet;
-use rustfilter::{DnsDecision, Engine, Query, RecordType};
 
 use crate::invalid;
 

@@ -4,9 +4,9 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use adwardo_filter::{BlockedHosts, RecordType};
 use hickory_proto::op::Query;
 use ipnet::IpNet;
-use rustfilter::{BlockedHosts, RecordType};
 
 use crate::clients::{Networks, network};
 use crate::{invalid, write_name};

@@ -6,7 +6,7 @@ use std::io::{self, Cursor, Read, Seek};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use rustfilter::{Engine, ListChecker, ListKind, ListReport, estimated_memory};
+use adwardo_filter::{Engine, ListChecker, ListKind, ListReport, estimated_memory};
 use rustix::fs::{Access, access};
 
 use crate::Result;
