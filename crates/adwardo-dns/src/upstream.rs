@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::{HashMap, hash_map::Entry};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -220,11 +221,9 @@ pub fn validate(settings: &Settings, listeners: &[SocketAddr]) -> io::Result<()>
     if settings.bootstrap_dns.iter().any(|addr| addr.port() == 0) {
         return Err(invalid("invalid bootstrap DNS port"));
     }
+    let conflicts = listener_check();
     let reject_loop = |addr: SocketAddr| {
-        if listeners
-            .iter()
-            .any(|listener| conflicts_with_listener(*listener, addr))
-        {
+        if listeners.iter().any(|listener| conflicts(*listener, addr)) {
             return Err(invalid(
                 "an upstream or bootstrap resolver points to this DNS listener",
             ));
@@ -261,13 +260,25 @@ pub fn validate(settings: &Settings, listeners: &[SocketAddr]) -> io::Result<()>
     Ok(())
 }
 
-fn conflicts_with_listener(listener: SocketAddr, target: SocketAddr) -> bool {
-    let bind = listener.ip().to_canonical();
-    let ip = target.ip().to_canonical();
-    // A wildcard includes the container's changing bridge address. Reserve its
-    // internal port for this address family, including after DNS bootstrap.
-    listener.port() == target.port()
-        && (bind == ip || (bind.is_unspecified() && bind.is_ipv4() == ip.is_ipv4()))
+fn listener_check() -> impl Fn(SocketAddr, SocketAddr) -> bool {
+    // Only a same-port wildcard needs interface addresses. Refresh them on each reload.
+    let interfaces = LazyCell::new(|| {
+        if_addrs::get_if_addrs().unwrap_or_else(|err| {
+            eprintln!("warning: cannot check local interface addresses for upstream loops ({err})");
+            Vec::new()
+        })
+    });
+    move |listener, target| {
+        if listener.port() != target.port() {
+            return false;
+        }
+        let bind = listener.ip().to_canonical();
+        let ip = target.ip().to_canonical();
+        bind == ip
+            || (bind.is_unspecified()
+                && bind.is_ipv4() == ip.is_ipv4()
+                && (ip.is_loopback() || interfaces.iter().any(|i| i.ip().to_canonical() == ip)))
+    }
 }
 
 impl Route {
@@ -351,12 +362,13 @@ impl Upstreams {
     }
 
     pub(crate) fn forwards_to(&self, addr: SocketAddr) -> bool {
+        let conflicts = listener_check();
         self.pools
             .iter()
             .flat_map(|pool| pool.routes.iter())
             .flat_map(|route| &route.servers)
             .chain(&self.fallback)
-            .any(|server| conflicts_with_listener(addr, server.addr))
+            .any(|server| conflicts(addr, server.addr))
     }
 
     pub(crate) async fn query(

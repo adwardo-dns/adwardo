@@ -30,7 +30,7 @@ def setup(binary):
         command = [binary.resolve(), "-w", work]
         secret = work / "initial-password"
         env = dict(os.environ, ADWARDO_UPSTREAM="192.0.2.53")
-        for flags in (["--glinet"], ["--check-config"], ["--container", "--glinet"],
+        for flags in (["--glinet"], ["--check-config"],
                       ["-c", str(path)], ["--import-config", str(path)]):
             result = subprocess.run(command + flags, env=env, capture_output=True, timeout=5)
             check(result.returncode and not path.exists() and not secret.exists(), "unexpected setup")

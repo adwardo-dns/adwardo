@@ -81,11 +81,7 @@ fn after_line(raw: &str, at: usize) -> usize {
 }
 
 impl Document {
-    pub(in crate::config) fn add(
-        &mut self,
-        key: &str,
-        value: &impl Serialize,
-    ) -> Result<(), EditError> {
+    pub(super) fn add(&mut self, key: &str, value: &impl Serialize) -> Result<(), EditError> {
         let rows = locate(&self.raw, key, None)?;
         let raw = &mut self.raw;
         let item = serde_json::to_string(value).map_err(|_| Invalid)?;
@@ -110,7 +106,7 @@ impl Document {
         Ok(())
     }
 
-    pub(in crate::config) fn update(
+    pub(super) fn update(
         &mut self,
         key: &str,
         index: usize,
@@ -133,7 +129,7 @@ impl Document {
         Ok(())
     }
 
-    pub(in crate::config) fn remove(&mut self, key: &str, index: usize) -> Result<(), EditError> {
+    pub(super) fn remove(&mut self, key: &str, index: usize) -> Result<(), EditError> {
         let rows = locate(&self.raw, key, Some(index))?;
         let raw = &mut self.raw;
         let item = rows.item.ok_or(Conflict)?;

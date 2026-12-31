@@ -1,3 +1,5 @@
+import {sessionFetch} from "./session.ts"
+
 export interface Status {
   version: string
   start_time_ms: number
@@ -126,7 +128,6 @@ export interface Decision {
 
 const errors: Record<number, string> = {
   400: "Invalid entry. Check addresses, rules and limits.",
-  401: "Check your username and password.",
   403: "This action requires a writable configuration file.",
   409: "Configuration changed or cannot be edited safely. Refresh this view before saving.",
   413: "Request too large.",
@@ -135,43 +136,13 @@ const errors: Record<number, string> = {
   503: "Configuration busy. Try again shortly.",
 }
 
-let session: {authorization?: string, controller: AbortController} | undefined
-
-export function startRouterSession() {
-  session = {controller: new AbortController()}
-}
-
-export function authorize(user: string, password: string) {
-  if (user.includes(":")) throw new Error("Check your username.")
-  const bytes = new TextEncoder().encode(user + ":" + password)
-  session = {authorization: "Basic " + btoa(String.fromCharCode(...bytes)), controller: new AbortController()}
-}
-
-export function forgetCredentials() {
-  session?.controller.abort()
-  session = undefined
-}
-
-export class Unauthorized extends Error {}
-export const routerLogin = "Sign in to GL.iNet, then reload this page."
-
 export async function api<T = void>(
   path: string, method = "GET", data?: object, revision?: string,
 ): Promise<T> {
-  if (!session) throw new Unauthorized(errors[401])
-  const router = session.authorization === undefined
   const headers = new Headers()
-  if (session.authorization) headers.set("Authorization", session.authorization)
-  else headers.set("X-Adwardo", "panel")
   if (data) headers.set("Content-Type", "application/json")
   if (revision) headers.set("If-Match", '"' + revision + '"')
-  const response = await fetch((router ? "./api/v1/" : "/api/v1/") + path, {
-    method, headers, body: JSON.stringify(data), credentials: router ? "same-origin" : "omit", redirect: "error", cache: "no-store",
-    signal: session.controller.signal,
-  })
-  if (router && response.status === 401) throw new Unauthorized(routerLogin)
-  if (router && response.status === 403) throw new Error("To save changes, open /control/adwardo/ on the HTTPS router panel.")
-  if (response.status === 401) throw new Unauthorized(errors[401])
+  const response = await sessionFetch(path, method, headers, JSON.stringify(data))
   if (!response.ok) throw new Error(errors[response.status] || "Server returned HTTP " + response.status)
   if (response.headers.get("Content-Type")?.includes("application/json")) return response.json()
   return undefined as T

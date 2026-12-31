@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use rustfilter::{Answer, Decision, Engine, Error, ListKind, Query, RecordType, RewriteRecord};
+use adwardo_filter::{Answer, Decision, Engine, Error, ListKind, Query, RecordType, RewriteRecord};
 use tempfile::TempDir;
 
 fn fixture(rules: &str) -> (TempDir, Engine) {
@@ -166,7 +166,7 @@ fn exact_domains_hosts_and_case_rules() {
 
 #[test]
 fn bare_domains_share_hosts_answers_and_ignore_badfilter() {
-    use rustfilter::DnsDecision;
+    use adwardo_filter::DnsDecision;
     let (_dir, engine) = fixture(
         "station\nlocal.test\ncombo.test # comment\n2001:db8::7 reverse.test\nreverse.test\nallowed.test\n\
          xn--caf-dma.test\nmask.test\n||mask.test^\n",
@@ -262,8 +262,8 @@ fn hosts_keep_valid_aliases_and_do_not_map_unicode_to_punycode() {
         assert_eq!(ask(&engine, name), "none", "{name}");
     }
     assert_eq!(
-        rustfilter::estimated_memory(rules.as_bytes()).unwrap(),
-        rustfilter::estimated_memory(b"a1\na2\na3\na4\na5\n".as_slice()).unwrap()
+        adwardo_filter::estimated_memory(rules.as_bytes()).unwrap(),
+        adwardo_filter::estimated_memory(b"a1\na2\na3\na4\na5\n".as_slice()).unwrap()
     );
 }
 
@@ -321,7 +321,7 @@ fn scoped_hosts_preserve_distinct_zones_and_ordinary_family_rules() {
     assert_eq!(lookup("loop.test"), "block");
     assert_eq!(lookup("mapped.test"), "::ffff:192.0.2.33");
     assert_eq!(lookup("zero.test"), "::%eth0");
-    let report = rustfilter::ListChecker::default()
+    let report = adwardo_filter::ListChecker::default()
         .check(1, ListKind::Block, rules.as_bytes())
         .unwrap();
     assert_eq!(report.counts.invalid, 2);
@@ -354,7 +354,7 @@ fn scoped_rewrite_exceptions_match_the_address_and_zone() {
 
 #[test]
 fn escaped_wire_names_are_only_matched_by_applicable_patterns() {
-    use rustfilter::DnsDecision;
+    use adwardo_filter::DnsDecision;
     let (_dir, engine) = fixture(
         r"||zone.test^
 ||typed.test^$dnstype=A
@@ -1042,7 +1042,7 @@ fn structured_answers_keep_duplicates_sources_and_exceptions() {
 
 #[test]
 fn service_parameters_use_the_last_value_in_wire_order() {
-    use rustfilter::ServiceParam::*;
+    use adwardo_filter::ServiceParam::*;
 
     let (_dir, engine) = fixture(
         r"||params.test^$dnsrewrite=NOERROR;HTTPS;1 . port=80 ipv6hint=::1 ech=AA alpn=h2 mandatory=port dohpath=/q\?a\,b\$c alpn=h3 port=443 ipv4hint=::ffff:192.0.2.1 ech=AQI no-default-alpn= mandatory=alpn
@@ -1183,7 +1183,7 @@ fn bare_ip_masks_match_inside_names_and_answers_but_anchors_and_hosts_stay_liter
     let escaped = Query::new("é.198.51.100.71.test", RecordType::A);
     assert_eq!(
         engine.lookup_dns(&escaped).unwrap(),
-        rustfilter::DnsDecision::Block(vec![])
+        adwardo_filter::DnsDecision::Block(vec![])
     );
     engine
         .replace(2, ListKind::Custom, "98.51.100.7$badfilter\n".as_bytes())
@@ -1206,7 +1206,7 @@ fn large_bare_ip_lists_keep_the_compact_index() {
     let stats = engine.stats().unwrap();
     assert_eq!(stats[0].indexed_names, 10_000);
     assert_eq!(stats[0].patterns, 0);
-    assert!(rustfilter::estimated_memory(rules.as_bytes()).unwrap() < 140_000);
+    assert!(adwardo_filter::estimated_memory(rules.as_bytes()).unwrap() < 140_000);
     assert_eq!(ask(&engine, "10.39.15.71"), "block");
     assert_eq!(ask(&engine, "10.39.16.71"), "none");
 }

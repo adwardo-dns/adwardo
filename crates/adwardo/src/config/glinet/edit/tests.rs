@@ -1,5 +1,5 @@
 use super::*;
-use crate::config;
+use crate::config::{self, EditError::ReadOnly, Prepared, publish_edit as publish, stage_edit};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -25,8 +25,7 @@ dns: {upstream_dns: ['127.0.0.1:5353'], statistics_interval: 1, cache_enabled: f
 fn fixture(text: &str) -> (tempfile::TempDir, Paths) {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths {
-        glinet: true,
-        container: false,
+        platform: crate::vendors::Platform::GlInet,
         config: dir.path().join("config.yaml"),
         work: dir.path().into(),
         scratch: dir.path().join("scratch"),
@@ -42,7 +41,16 @@ fn change(
     mut body: Value,
 ) -> Result<Option<(Prepared, String)>, EditError> {
     body["revision"] = editor::token(live.revision.unwrap()).into();
-    edit(paths, live, body.to_string().as_bytes(), false)
+    stage_edit(paths, live, body.to_string().as_bytes())
+}
+
+#[test]
+fn firmware_api_stays_separate_from_optional_compatibility() {
+    let text = CURRENT.replace("  vendor: unchanged", "  agh_api: true");
+    let (_dir, paths) = fixture(&text);
+    let live = config::prepare(&paths, None).unwrap();
+    assert!(live.policy.agh.is_none());
+    assert!(!live.bind.web.requires_local_login());
 }
 
 #[tokio::test]
@@ -262,12 +270,15 @@ fn access_saves_and_refresh_detect_external_edits_even_to_unknown_settings() {
     let (_dir, paths) = fixture(CURRENT);
     let live = config::prepare(&paths, None).unwrap();
     let rev = live.revision.unwrap();
-    let (_, raw) = edit(&paths, &live, br#"{"blocked_hosts":["one.test"]}"#, true)
+    let body = br#"{"blocked_hosts":["one.test"]}"#;
+    let (_, raw) = change(&paths, &live, json!({"cache_size":4096}))
         .unwrap()
         .unwrap();
     let other = CURRENT.replace("unchanged", "changed");
     fs::write(&paths.config, &other).unwrap();
     assert_eq!(publish(&paths, rev, &raw), Err(Conflict));
+    let save = |rev, body: &[u8]| config::save_access(paths.platform, &paths.config, rev, body);
+    assert!(matches!(save(rev, body), Err(Conflict)));
     assert!(matches!(
         config::refresh_lists(&paths, &live, None),
         Err(Conflict)
@@ -278,12 +289,14 @@ fn access_saves_and_refresh_detect_external_edits_even_to_unknown_settings() {
     ));
     assert_eq!(fs::read_to_string(&paths.config).unwrap(), other);
     fs::write(&paths.config, CURRENT).unwrap();
-    publish(&paths, rev, &raw).unwrap();
+    save(rev, body).unwrap().unwrap();
     let active = config::prepare(&paths, None).unwrap();
     let access: Value = serde_json::from_slice(&active.policy.access_list).unwrap();
     assert_eq!(access["blocked_hosts"], json!(["one.test"]));
-    let (_, reset) = edit(&paths, &active, b"{}", true).unwrap().unwrap();
-    publish(&paths, active.revision.unwrap(), &reset).unwrap();
+    assert!(save(active.revision.unwrap(), body).unwrap().is_none());
+    save(active.revision.unwrap(), b"{}").unwrap().unwrap();
+    let reset = fs::read_to_string(&paths.config).unwrap();
+    assert!(reset.contains("vendor: unchanged"));
     assert!(
         project(&reset, false, false)
             .unwrap()

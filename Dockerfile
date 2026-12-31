@@ -23,6 +23,7 @@ FROM scratch
 
 COPY --from=build /runtime/ /
 COPY LICENSE /usr/share/doc/adwardo/LICENSE
+COPY docker/defaults.yaml /etc/adwardo/defaults.yaml
 
 LABEL org.opencontainers.image.title="Adwardo" \
     org.opencontainers.image.description="Lightweight DNS filtering server with a built-in dashboard for routers and home networks." \
@@ -41,4 +42,4 @@ EXPOSE 1053/udp 1053/tcp 3000/tcp
 
 HEALTHCHECK --interval=30s --start-period=15s --start-interval=1s --timeout=3s \
     CMD ["/usr/local/bin/adwardo", "--healthcheck"]
-ENTRYPOINT ["/usr/local/bin/adwardo", "--container"]
+ENTRYPOINT ["/usr/local/bin/adwardo"]

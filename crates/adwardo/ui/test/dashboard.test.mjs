@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import {api, authorize, forgetCredentials, listKey, readPage, startRouterSession, Unauthorized} from "../src/api.ts"
+import {api, listKey, readPage} from "../src/api.ts"
+import {authorize, forgetCredentials, startDashboard, Unauthorized} from "../src/session.ts"
 import {clientChange, sourceChange} from "../src/changes.ts"
 
 test("the router session stays on the same origin and never prompts for Basic credentials", async t => {
-  startRouterSession()
+  const {login, settingsNotice} = startDashboard({hasAttribute: key => key === "data-glinet"})
+  assert.equal(login.kind, "glinet")
+  assert.match(settingsNotice, /config\.yaml/)
   t.after(forgetCredentials)
   let status = 200
   t.mock.method(globalThis, "fetch", async (path, request) => {
@@ -83,6 +86,30 @@ test("a rejected sign-in hides server details", async t => {
   authorize("example", "test")
   t.after(forgetCredentials)
   await assert.rejects(readPage("overview"), error => error instanceof Unauthorized && !error.message.includes("private"))
+})
+
+test("switching dashboards cancels old requests and clears the previous login", async t => {
+  t.after(forgetCredentials)
+  const calls = []
+  t.mock.method(globalThis, "fetch", async (path, request) => {
+    calls.push(request)
+    return Response.json({})
+  })
+  authorize("example", "test")
+  await api("settings")
+  startDashboard({hasAttribute: key => key === "data-glinet"})
+  assert.equal(calls[0].signal.aborted, true)
+  await api("settings")
+  assert.equal(calls[1].headers.has("Authorization"), false)
+  const {login, settingsNotice} = startDashboard({hasAttribute: () => false})
+  assert.equal(login.kind, "basic")
+  assert.equal(settingsNotice, undefined)
+  assert.equal(calls[1].signal.aborted, true)
+  await assert.rejects(api("settings"), Unauthorized)
+  authorize("example", "test")
+  await api("settings")
+  assert.equal(calls[2].headers.has("X-Adwardo"), false)
+  assert.equal(calls[2].credentials, "omit")
 })
 
 const json = value => JSON.parse(JSON.stringify(value))

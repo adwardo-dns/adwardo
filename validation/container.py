@@ -62,12 +62,12 @@ def run():
                 files[entry.name] = archive.extractfile(entry).read()
             return files
 
-    def api(auth=None, patch=None):
+    def api(auth=None, patch=None, *, endpoint="settings"):
         headers = {"Content-Type": "application/json"}
         if auth:
             headers["Authorization"] = auth
         with contextlib.closing(http.client.HTTPConnection(HOST, web, timeout=5)) as http_conn:
-            http_conn.request("PATCH" if patch else "GET", "/api/v1/settings",
+            http_conn.request("PATCH" if patch else "GET", f"/api/v1/{endpoint}",
                               json.dumps(patch) if patch else None, headers)
             reply = http_conn.getresponse()
             body = reply.read()
@@ -80,6 +80,7 @@ def run():
         container = compose("ps", "-q", "adwardo").decode().strip()
         info, = json.loads(subprocess.check_output(["docker", "inspect", container], timeout=15))
         check(info["Config"]["User"] == "65532:65532", "wrong runtime user")
+        check(info["Config"]["Entrypoint"] == ["/usr/local/bin/adwardo"], "unexpected startup flags")
         check(info["State"]["Health"]["Status"] == "healthy", "image health check failed")
         check(info["HostConfig"]["ReadonlyRootfs"], "writable root filesystem")
         adwardo("--healthcheck")
@@ -123,6 +124,10 @@ def run():
         auth = "Basic " + base64.b64encode(b"admin:" + secret).decode()
         settings = api(auth)
         check(settings["upstream_dns"] == ["1.1.1.1", "1.0.0.1"], "wrong Cloudflare defaults")
+        check(api(auth, endpoint="access")["allowed_clients"] ==
+              ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+              "wrong default client networks")
+        adwardo("--check-config")
         api(auth, dict(revision=settings["revision"], blocking_mode="nxdomain",
                        user_rules=["||blocked.test^", "||rewrite.test^$dnsrewrite=" + OLD]))
         dns(port)

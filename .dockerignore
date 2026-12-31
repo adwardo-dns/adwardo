@@ -2,9 +2,10 @@
 !Cargo.toml
 !Cargo.lock
 !LICENSE
+!docker/defaults.yaml
 !crates/*/Cargo.toml
 !crates/*/src/**
-!crates/rustfilter/benches/**
+!crates/adwardo-filter/benches/**
 !crates/adwardo/build.rs
 !crates/adwardo/ui/index.html
 !crates/adwardo/ui/ui.css

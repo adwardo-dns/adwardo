@@ -1,5 +1,5 @@
 [package]
-name = "rustfilter"
+name = "adwardo-filter"
 version.workspace = true
 repository.workspace = true
 license = "MIT"

@@ -7,19 +7,19 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::auth::local::PASSWORD_BYTES;
 use base64::prelude::*;
 use granit_parser::{Event, Parser};
 use ring::digest::{self, Digest, SHA256};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 
-use super::{MAX_CONFIG, Paths, Policy, check_input, parse, read};
+use super::{MAX_CONFIG, Paths, Platform, Policy, Purpose, check_input, read};
 
+const NATIVE_DEFAULTS: &str = include_str!("defaults.yaml");
 const PASSWORD_FILE: &str = "initial-password";
-const PASSWORD_BYTES: usize = 18;
 
-pub(super) fn revision(raw: &str) -> Digest {
+pub(crate) fn revision(raw: &str) -> Digest {
     digest::digest(&SHA256, raw.as_bytes())
 }
 
@@ -29,19 +29,10 @@ fn directory(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-pub(super) fn publish(path: &Path, text: &str, previous: Option<Digest>) -> Result<(), EditError> {
-    publish_checked(path, text, || {
-        if let Some(expected) = previous {
-            current(path, expected)?;
-        }
-        Ok(previous.is_some())
-    })
-}
-
-pub(super) fn publish_checked(
+pub(super) fn publish(
     path: &Path,
     text: &str,
-    check: impl FnOnce() -> Result<bool, EditError>,
+    previous: Option<(Platform, Digest)>,
 ) -> Result<(), EditError> {
     let dir = directory(path);
     let lock = File::open(dir).map_err(|_| EditError::Storage)?;
@@ -51,7 +42,8 @@ pub(super) fn publish_checked(
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|_| EditError::Storage)?;
     // Recheck after the potentially slow write, while holding the directory lock.
-    if check()? {
+    if let Some((platform, expected)) = previous {
+        current_file(platform, path, expected)?;
         temp.persist(path).map_err(|_| EditError::Storage)?;
     } else {
         temp.persist_noclobber(path)
@@ -107,7 +99,13 @@ pub fn first_run(paths: &Paths) -> crate::Result<PathBuf> {
         ),
         None => None,
     };
-    let (raw, password) = initial_config(paths, upstream.as_deref())?;
+    let defaults = Path::new("/etc/adwardo/defaults.yaml");
+    let raw = if super::missing(defaults) {
+        NATIVE_DEFAULTS.to_owned()
+    } else {
+        read(defaults)?
+    };
+    let (raw, password) = initial_config(paths, raw, upstream.as_deref())?;
     let path = paths.work.join(PASSWORD_FILE);
     // Publish the login first so a crash cannot leave an inaccessible dashboard.
     publish(&path, &format!("{password}\n"), None)
@@ -156,46 +154,36 @@ pub fn initial_password(work: &Path, remove: bool) -> crate::Result<()> {
 }
 
 pub fn initialize(paths: &Paths, upstream: Option<&str>) -> crate::Result<String> {
-    let (raw, password) = initial_config(paths, upstream)?;
+    let (raw, password) = initial_config(paths, NATIVE_DEFAULTS.to_owned(), upstream)?;
     create(&paths.config, &raw)?;
     Ok(password)
 }
 
-fn initial_config(paths: &Paths, upstream: Option<&str>) -> crate::Result<(String, String)> {
+fn initial_config(
+    paths: &Paths,
+    mut raw: String,
+    upstream: Option<&str>,
+) -> crate::Result<(String, String)> {
     use std::os::unix::fs::DirBuilderExt;
 
-    let upstreams = match upstream {
-        None => &["1.1.1.1", "1.0.0.1"][..],
-        Some(value)
-            if value.is_empty()
-                || value.trim() != value
-                || value.starts_with("[/")
-                || value.chars().any(char::is_control) =>
+    if let Some(value) = upstream {
+        if value.is_empty()
+            || value.trim() != value
+            || value.starts_with("[/")
+            || value.chars().any(char::is_control)
         {
             return Err("setup requires one unscoped DNS upstream".into());
         }
-        Some(_) => upstream.as_slice(),
-    };
-    let mut bytes = [0; PASSWORD_BYTES];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| "cannot generate admin password")?;
-    let password = BASE64_URL_SAFE_NO_PAD.encode(bytes);
-    let hash = bcrypt::non_truncating_hash(&password, 10)?;
-    let (host, access) = if paths.container {
-        (
-            "0.0.0.0",
-            "  allowed_clients: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']\n",
-        )
-    } else {
-        ("127.0.0.1", "")
-    };
-    let raw = format!(
-        "dns:\n  bind_hosts: ['{host}']\n  port: 1053\n  upstream_dns: {}\n\
-         {access}http:\n  address: '{host}:3000'\n\
-         users:\n  - name: admin\n    password: '{hash}'\n",
-        serde_json::to_string(upstreams)?,
-    );
+        let changes = BTreeMap::from([("upstream_dns", serde_json::to_string(&[value])?)]);
+        patch(&mut raw, "dns", changes).map_err(|_| "cannot set upstream in defaults")?;
+    }
+    let (password, hash) = crate::auth::local::new_password()?;
+    let users = format!("[{{name: admin, password: '{hash}'}}]");
+    patch(&mut raw, "", BTreeMap::from([("users", users)]))
+        .map_err(|_| "cannot set admin account in defaults")?;
+    if raw.len() as u64 > MAX_CONFIG {
+        return Err("initial configuration exceeds 2 MiB".into());
+    }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -214,36 +202,30 @@ pub enum EditError {
 
 pub struct AccessChange {
     pub policy: Policy,
-    pub access: Arc<rustdns::Access>,
+    pub access: Arc<adwardo_dns::Access>,
     pub revision: Digest,
 }
 
 pub(super) fn current(path: &Path, expected: Digest) -> Result<String, EditError> {
-    if path.file_name().is_none_or(|name| name != super::FILE_NAME) {
-        return Err(EditError::ReadOnly);
-    }
-    current_file(path, expected, false)
+    current_file(Platform::Native, path, expected)
 }
 
 pub(super) fn current_file(
+    platform: Platform,
     path: &Path,
     expected: Digest,
-    glinet: bool,
 ) -> Result<String, EditError> {
+    if path
+        .file_name()
+        .is_none_or(|name| name != platform.file_name())
+    {
+        return Err(EditError::ReadOnly);
+    }
     let stat = path.symlink_metadata().map_err(|_| EditError::Conflict)?;
     if !stat.is_file() || stat.nlink() != 1 || stat.mode() & 0o222 == 0 {
         return Err(EditError::ReadOnly);
     }
-    if glinet
-        && (stat.mode() & 0o022 != 0
-            || stat.uid()
-                != directory(path)
-                    .metadata()
-                    .map_err(|_| EditError::Storage)?
-                    .uid())
-    {
-        return Err(EditError::ReadOnly);
-    }
+    platform.check_target(&stat, directory(path))?;
     let raw = read(path).map_err(|_| EditError::Conflict)?;
     if revision(&raw).as_ref() != expected.as_ref() {
         return Err(EditError::Conflict);
@@ -303,12 +285,15 @@ pub(super) fn apply_access(
 }
 
 pub fn save_access(
+    platform: Platform,
     path: &Path,
     expected: Digest,
     body: &[u8],
 ) -> Result<Option<AccessChange>, EditError> {
-    let mut raw = current(path, expected)?;
-    let mut config = parse(&raw).map_err(|_| EditError::Conflict)?;
+    let mut raw = current_file(platform, path, expected)?;
+    let mut config = platform
+        .decode(&raw, Purpose::Read)
+        .map_err(|_| EditError::Conflict)?;
     let changes = apply_access(&mut config.dns, body)?;
     let dns = &config.dns;
     if changes.is_empty() {
@@ -322,12 +307,16 @@ pub fn save_access(
         return Err(EditError::Invalid);
     }
     // Never silently change other settings or save a document we cannot reload.
-    if parse(&raw).map_err(|_| EditError::Conflict)? != config {
+    if platform
+        .decode(&raw, Purpose::Read)
+        .map_err(|_| EditError::Conflict)?
+        != config
+    {
         return Err(EditError::Conflict);
     }
     drop(config);
     let revision = revision(&raw);
-    publish(path, &raw, Some(expected))?;
+    publish(path, &raw, Some((platform, expected)))?;
     Ok(Some(AccessChange {
         policy,
         access,
@@ -467,6 +456,7 @@ pub(super) fn patch(
 mod tests {
     use super::*;
     use crate::config::FILE_NAME;
+    use crate::config::parse;
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -477,8 +467,7 @@ mod tests {
     fn new_configs_default_to_cloudflare() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
-            glinet: false,
-            container: false,
+            platform: crate::vendors::Platform::Native,
             config: dir.path().join(FILE_NAME),
             scratch: dir.path().join("lists"),
             work: dir.path().to_owned(),
@@ -494,8 +483,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let work = temp.path().join("private");
         let paths = Paths {
-            glinet: false,
-            container: false,
+            platform: crate::vendors::Platform::Native,
             config: work.join(FILE_NAME),
             scratch: work.join("lists"),
             work,
@@ -521,7 +509,7 @@ mod tests {
         assert_eq!(active.bind.http, Some("127.0.0.1:3000".parse().unwrap()));
         assert!(active.policy.history.is_none());
         assert!(active.policy.agh.is_none());
-        assert!(active.bind.panel.is_none());
+        assert_eq!(active.bind.web, crate::vendors::Web::Standalone);
         let users = &active.bind.users;
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].name, "admin");
@@ -534,8 +522,7 @@ mod tests {
     fn import_is_validated_private_and_never_replaces_either_input() {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths {
-            glinet: false,
-            container: false,
+            platform: crate::vendors::Platform::Native,
             work: temp.path().into(),
             config: temp.path().join(FILE_NAME),
             scratch: temp.path().join("lists"),
@@ -549,11 +536,11 @@ mod tests {
         assert_eq!(contents(&paths.config), BASE);
         assert_eq!(paths.config.metadata().unwrap().mode() & 0o777, 0o600);
         assert!(matches!(
-            save_access(&original, revision(BASE), EDIT),
+            save_access(Platform::Native, &original, revision(BASE), EDIT),
             Err(EditError::ReadOnly)
         ));
         assert!(
-            save_access(&paths.config, revision(BASE), EDIT)
+            save_access(Platform::Native, &paths.config, revision(BASE), EDIT)
                 .unwrap()
                 .is_some()
         );
@@ -587,7 +574,9 @@ mod tests {
             "dns:\n  upstream_dns: [127.0.0.1:5353]\n  blocked_hosts:\n    - old.test",
         ] {
             fs::write(&path, source).unwrap();
-            let saved = save_access(&path, revision(source), EDIT).unwrap().unwrap();
+            let saved = save_access(Platform::Native, &path, revision(source), EDIT)
+                .unwrap()
+                .unwrap();
             let after = contents(&path);
             if source.starts_with("# ü") {
                 assert!(after.starts_with("# ü\nuser_rules: ['on', '010']\n"));
@@ -598,16 +587,25 @@ mod tests {
                 serde_json::from_str::<serde_json::Value>(&after).unwrap();
             }
             let before = path.metadata().unwrap();
-            assert!(save_access(&path, saved.revision, EDIT).unwrap().is_none());
+            assert!(
+                save_access(Platform::Native, &path, saved.revision, EDIT)
+                    .unwrap()
+                    .is_none()
+            );
             assert_eq!(path.metadata().unwrap().ino(), before.ino());
             assert_eq!(
                 path.metadata().unwrap().modified().unwrap(),
                 before.modified().unwrap()
             );
             assert_eq!(contents(&path), after);
-            let cleared = save_access(&path, saved.revision, br#"{"blocked_hosts":null}"#)
-                .unwrap()
-                .unwrap();
+            let cleared = save_access(
+                Platform::Native,
+                &path,
+                saved.revision,
+                br#"{"blocked_hosts":null}"#,
+            )
+            .unwrap()
+            .unwrap();
             assert!(!cleared.access.restricted());
             let empty = parse(&contents(&path)).unwrap().dns;
             assert!(
@@ -635,7 +633,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    save_access(&path, revision(BASE), body.as_bytes()),
+                    save_access(Platform::Native, &path, revision(BASE), body.as_bytes()),
                     Err(EditError::Invalid)
                 ),
                 "{body}"
@@ -644,7 +642,7 @@ mod tests {
         let lock = File::open(temp.path()).unwrap();
         lock.try_lock().unwrap();
         assert!(matches!(
-            save_access(&path, revision(BASE), EDIT),
+            save_access(Platform::Native, &path, revision(BASE), EDIT),
             Err(EditError::Conflict)
         ));
         drop(lock);
@@ -652,7 +650,7 @@ mod tests {
         let other = format!("{BASE}# pending manual update\n");
         fs::write(&path, &other).unwrap();
         assert!(matches!(
-            save_access(&path, revision(BASE), EDIT),
+            save_access(Platform::Native, &path, revision(BASE), EDIT),
             Err(EditError::Conflict)
         ));
         assert_eq!(contents(&path), other);
@@ -660,10 +658,26 @@ mod tests {
             format!("{BASE}  bind_hosts: ['192.168.10.1']\n  allowed_clients: ['192.168.10.2']\n");
         fs::write(&path, &lan).unwrap();
         assert!(matches!(
-            save_access(&path, revision(&lan), b"{}"),
+            save_access(
+                Platform::Native,
+                &path,
+                revision(&lan),
+                br#"{"allowed_clients":["bad"]}"#
+            ),
             Err(EditError::Invalid)
         ));
         assert_eq!(contents(&path), lan);
+        let cleared = save_access(Platform::Native, &path, revision(&lan), b"{}")
+            .unwrap()
+            .unwrap();
+        assert!(!cleared.access.restricted());
+        assert!(
+            parse(&contents(&path))
+                .unwrap()
+                .dns
+                .allowed_clients
+                .is_empty()
+        );
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
@@ -680,7 +694,7 @@ mod tests {
                 symlink(&source, &path).unwrap();
             }
             assert!(matches!(
-                save_access(&path, revision(BASE), EDIT),
+                save_access(Platform::Native, &path, revision(BASE), EDIT),
                 Err(EditError::ReadOnly)
             ));
             assert_eq!(contents(&source), BASE);

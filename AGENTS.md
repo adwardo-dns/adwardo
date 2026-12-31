@@ -2,7 +2,10 @@
 
 ## Changesets
 
-Every change that affects a release artifact must include a changeset. This includes
+While `.changeset/initial-release.md` is pending, it covers all changes for the
+first release. Keep it brief and skip individual changesets.
+
+After that, every change that affects a release artifact must include a changeset. This includes
 the Adwardo binary, the embedded dashboard, Docker images and files shipped with a release.
 Build, dependency and packaging changes count when they affect what users receive.
 

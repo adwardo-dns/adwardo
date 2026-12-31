@@ -18,11 +18,11 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use adwardo_filter::{Answer, DnsDecision as Decision, Engine, RecordType as FilterType};
 use hickory_proto::op::{Edns, Message, Metadata, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::svcb::SvcParamValue;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, rdata::CNAME};
 use hickory_proto::serialize::binary::{BinDecodable, BinDecoder};
-use rustfilter::{Answer, DnsDecision as Decision, Engine, RecordType as FilterType};
 
 pub use access::Access;
 use clients::Client;
@@ -210,8 +210,8 @@ impl Resolver {
         }
     }
 
-    /// Whether a configured primary, scoped or fallback server resolves to
-    /// this exact address and port, including bootstrapped hostname targets.
+    /// Whether a primary, scoped or fallback server resolves to a socket
+    /// covered by this listener, including addresses learned during bootstrap.
     pub fn forwards_to(&self, addr: SocketAddr) -> bool {
         self.upstreams.forwards_to(addr)
     }

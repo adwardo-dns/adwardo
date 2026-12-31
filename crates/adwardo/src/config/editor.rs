@@ -8,10 +8,9 @@ use ring::digest::Digest;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Config, EditError, List, MAX_CONFIG, Source, glinet, parse, persistence};
+use super::{Client, Config, EditError, List, MAX_CONFIG, Source, parse, persistence};
 use EditError::{Conflict, Invalid};
 
-pub(crate) mod agh;
 mod profiles;
 pub(super) use profiles::output as client_output;
 pub use profiles::read as read_clients;
@@ -105,7 +104,7 @@ struct Output<'a> {
 }
 
 // Imported labels can repeat the private source or checksum.
-fn visible_name(list: &List) -> &str {
+pub(crate) fn visible_name(list: &List) -> &str {
     let Some(s) = list.name.as_deref() else {
         return "";
     };
@@ -239,11 +238,53 @@ fn list_name(name: String) -> Result<String, EditError> {
     Ok(name)
 }
 
+// Native YAML owns entire rows. A firmware writer must preserve unknown fields.
+pub(super) trait Rows {
+    fn source(
+        &mut self,
+        key: &'static str,
+        lists: &[List],
+        change: SourceChange,
+    ) -> Result<(), EditError>;
+    fn client(&mut self, clients: &[Client], change: ClientChange<'_>) -> Result<(), EditError>;
+}
+
+pub(super) enum SourceChange {
+    Added,
+    Updated(usize, Changes),
+    Removed(usize, u64),
+}
+
+pub(super) enum ClientChange<'a> {
+    Added,
+    Updated(usize, &'a Client),
+    Removed(usize),
+}
+
+#[derive(Default)]
+struct NativeRows {
+    root: Changes,
+    clients: Changes,
+}
+
+impl Rows for NativeRows {
+    fn source(
+        &mut self,
+        key: &'static str,
+        lists: &[List],
+        _: SourceChange,
+    ) -> Result<(), EditError> {
+        self.root.record(key, &lists)
+    }
+    fn client(&mut self, clients: &[Client], _: ClientChange<'_>) -> Result<(), EditError> {
+        self.clients.record("persistent", &clients)
+    }
+}
+
 fn edit_source(
     config: &mut Config,
     edit: SourceEdit,
-    root: &mut Changes,
-    mut router: Option<&mut glinet::Document>,
+    rows: &mut dyn Rows,
 ) -> Result<(), EditError> {
     let split = config.filters.len();
     let allowlist = match &edit {
@@ -260,7 +301,7 @@ fn edit_source(
     } else {
         ("filters", &mut config.filters, &config.whitelist_filters, 0)
     };
-    match edit {
+    let change = match edit {
         SourceEdit::Add {
             name, url, sha256, ..
         } => {
@@ -274,20 +315,15 @@ fn edit_source(
             let id = (1..).find(|id| !ids.contains(id)).ok_or(Invalid)?;
             // Validate even when protection is paused and no download occurs.
             Source::validate(&url, sha256.as_deref()).map_err(|_| Invalid)?;
-            let mut list = List {
+            lists.push(List {
                 id,
                 url,
                 enabled: true,
                 name: Some(list_name(name)?),
-                subscribe: None,
-                sha256: None,
-            };
-            if let Some(doc) = &mut router {
-                doc.add_source(key, &list, sha256.as_deref())?;
-            }
-            list.subscribe = Some(true);
-            list.sha256 = sha256;
-            lists.push(list);
+                subscribe: Some(true),
+                sha256,
+            });
+            SourceChange::Added
         }
         SourceEdit::Update {
             index,
@@ -305,24 +341,17 @@ fn edit_source(
             if fields.0.is_empty() {
                 return Ok(());
             }
-            if let Some(doc) = &mut router {
-                doc.update(key, index - start, fields)?;
-            }
+            SourceChange::Updated(index - start, fields)
         }
         SourceEdit::Remove { index } => {
             if index - start >= lists.len() {
                 return Err(Invalid);
             }
             let removed = lists.remove(index - start);
-            if let Some(doc) = &mut router {
-                doc.remove_source(key, index - start, removed.id)?;
-            }
+            SourceChange::Removed(index - start, removed.id)
         }
-    }
-    if router.is_none() {
-        root.record(key, lists)?;
-    }
-    Ok(())
+    };
+    rows.source(key, lists, change)
 }
 
 #[derive(Default, Deserialize)]
@@ -395,13 +424,24 @@ impl Changes {
     }
 }
 
-pub fn patch(path: &Path, revision: Digest, body: &[u8]) -> Result<Option<String>, EditError> {
+pub(super) fn patch(
+    path: &Path,
+    revision: Digest,
+    body: &[u8],
+) -> Result<Option<(Config, String)>, EditError> {
     let (mut raw, mut config) = current(path, revision)?;
-    let changes = apply(&mut config, revision, body, None)?;
-    if changes.iter().all(|(_, set)| set.0.is_empty()) {
+    let mut rows = NativeRows::default();
+    let changes = apply(&mut config, revision, body, &mut rows)?;
+    if rows.root.0.is_empty()
+        && rows.clients.0.is_empty()
+        && changes.iter().all(|(_, set)| set.0.is_empty())
+    {
         return Ok(None);
     }
-    for (name, changes) in changes {
+    for (name, changes) in [("", rows.root), ("clients", rows.clients)]
+        .into_iter()
+        .chain(changes)
+    {
         persistence::patch(&mut raw, name, changes.0)?;
     }
     if raw.len() as u64 > MAX_CONFIG {
@@ -410,15 +450,15 @@ pub fn patch(path: &Path, revision: Digest, body: &[u8]) -> Result<Option<String
     if parse(&raw).map_err(|_| Conflict)? != config {
         return Err(Conflict);
     }
-    Ok(Some(raw))
+    Ok(Some((config, raw)))
 }
 
 pub(super) fn apply(
     config: &mut Config,
     revision: Digest,
     body: &[u8],
-    mut router: Option<&mut glinet::Document>,
-) -> Result<[(&'static str, Changes); 5], EditError> {
+    rows: &mut dyn Rows,
+) -> Result<[(&'static str, Changes); 4], EditError> {
     if body.len() as u64 > MAX_CONFIG
         || body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
     {
@@ -450,10 +490,10 @@ pub(super) fn apply(
         && !rules.is_empty()
         && *rules != config.user_rules
     {
-        let report = rustfilter::ListChecker::default()
+        let report = adwardo_filter::ListChecker::default()
             .check(
                 super::USER_RULES,
-                rustfilter::ListKind::Custom,
+                adwardo_filter::ListKind::Custom,
                 rules.join("\n").as_bytes(),
             )
             .map_err(|_| Invalid)?;
@@ -463,13 +503,12 @@ pub(super) fn apply(
     }
     let mut root = Changes::default();
     if let Some(edit) = input.source.0 {
-        edit_source(config, edit, &mut root, router.as_deref_mut())?;
+        edit_source(config, edit, rows)?;
     }
     root.set("user_rules", &mut config.user_rules, input.user_rules)?;
 
-    let mut clients = Changes::default();
     if let Some(edit) = input.client.0 {
-        edit.apply(&mut config.clients.persistent, &mut clients, router)?;
+        edit.apply(&mut config.clients.persistent, rows)?;
     }
 
     let mut logging = Changes::default();
@@ -537,7 +576,6 @@ pub(super) fn apply(
 
     Ok([
         ("", root),
-        ("clients", clients),
         ("history", logging),
         ("filtering", filtering),
         ("dns", dns),
@@ -553,6 +591,10 @@ mod tests {
     use std::fs;
 
     const BASE: &str = "dns:\n  upstream_dns: [127.0.0.1:5353]\n";
+
+    fn patch(path: &Path, revision: Digest, body: &[u8]) -> Result<Option<String>, EditError> {
+        Ok(super::patch(path, revision, body)?.map(|(_, raw)| raw))
+    }
 
     fn body(raw: &str, mut input: Value) -> Vec<u8> {
         input["revision"] = token(revision(raw)).into();

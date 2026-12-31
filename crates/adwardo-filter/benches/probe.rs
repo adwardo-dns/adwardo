@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustfilter::{Answer, Decision, Engine, Error, ListId, ListKind, Query, RecordType, Update};
+use adwardo_filter::{
+    Answer, Decision, Engine, Error, ListId, ListKind, Query, RecordType, Update,
+};
 
 const PRIMARY: ListId = 1;
 const ALLOW: ListId = 2;

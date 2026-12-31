@@ -6,8 +6,8 @@ use std::net::IpAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use adwardo_filter::{Engine, ListKind};
 use ring::digest::{self, Context, SHA256};
-use rustfilter::{Engine, ListKind};
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile, TempPath};
 

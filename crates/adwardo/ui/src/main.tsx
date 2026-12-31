@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
-import { api, authorize, forgetCredentials, readPage, routerLogin, startRouterSession, Unauthorized, type Settings, type View } from "./api"
+import { api, readPage, type Settings, type View } from "./api"
+import { authorize, forgetCredentials, startDashboard, Unauthorized } from "./session"
 import { Dashboard, Icon, time } from "./shared"
 import { Overview, Queries } from "./monitor"
 import { Clients, Filters, History, Resolver } from "./settings"
@@ -21,15 +22,15 @@ const client = new QueryClient({
   defaultOptions: {queries: {retry: false, networkMode: "always"}},
 })
 const mount = document.getElementById("root")!
-const router = mount.hasAttribute("data-glinet")
+const {login, settingsNotice} = startDashboard(mount)
+const managed = login.kind !== "basic"
 const root = createRoot(mount)
-if (router) startRouterSession()
 
 function signOut() {
   forgetCredentials()
   client.clear()
-  if (router) {
-    root.render(<RouterNotice message={routerLogin}/>)
+  if (managed) {
+    root.render(<SessionNotice message={login.signIn}/>)
     return
   }
   root.unmount()
@@ -44,7 +45,7 @@ function Brand({onDark = false}: {onDark?: boolean}) {
   return <img className="brand" src={onDark ? logoOnDark : logoOnLight} alt="Adwardo" width="512" height="120"/>
 }
 
-function RouterNotice({message}: {message: string}) {
+function SessionNotice({message}: {message: string}) {
   return <div id="sign-in"><div><Brand/><p className="card" role="status">{message}</p></div></div>
 }
 
@@ -126,7 +127,7 @@ function App() {
   const message = useRef<HTMLParagraphElement>(null)
 
   useEffect(() => {
-    if (!router) return
+    if (!managed) return
     run(() => show("overview"))
     // Hide a background tab until the router confirms the login is still current.
     async function checkSession() {
@@ -180,7 +181,7 @@ function App() {
     try {
       await work()
     } catch (error) {
-      if (error instanceof Unauthorized && (router || page)) return signOut()
+      if (error instanceof Unauthorized && (managed || page)) return signOut()
       if (!page) forgetCredentials()
       const text = error instanceof Error ? error.message : "Operation failed."
       if (onError) onError(text)
@@ -196,7 +197,7 @@ function App() {
     setDirty(false)
   }
 
-  if (!page && router) return <RouterNotice message={notice?.message ?? "Loading router settings…"}/>
+  if (!page && managed) return <SessionNotice message={notice?.message ?? login.loading}/>
   if (!page) return <Login busy={busy} error={notice?.message} submit={(user, password) => run(async () => {
     authorize(user, password)
     await show("overview")
@@ -277,7 +278,7 @@ function App() {
         </nav>
         <footer>
           <div id="version">Adwardo v{version}</div>
-          {router ? <div id="router-session"><Icon name="lock"/>Sign out in GL.iNet</div> :
+          {managed ? <div id="router-session"><Icon name="lock"/>{login.signOut}</div> :
             <button id="logout" onClick={() => afterDiscard(signOut)}><Icon name="exit-icon"/>Sign out</button>}
         </footer>
       </aside>
@@ -295,8 +296,8 @@ function App() {
             <button id="toggle" onClick={toggle}>{enabled ? "Pause protection" : "Resume protection"}</button>
           </div>
         </header>
-        {router && view !== "overview" && view !== "queries" &&
-          <p className="router-note">Changes are saved in the router’s config.yaml. Restoring the original AdGuard Home backup discards these edits.</p>}
+        {settingsNotice && view !== "overview" && view !== "queries" &&
+          <p className="router-note">{settingsNotice}</p>}
         <p id="message" ref={message} className={notice?.error ? "error" : undefined} role="status">{notice?.message}</p>
         <section id={view} key={dataUpdatedAt}>
           {page.view === "overview" && <Overview page={page}/>}

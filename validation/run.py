@@ -42,11 +42,11 @@ def oracle(linux, *, server=False):
         return binary
     overlay = OUT / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {
-        str(AGH / "cmd/rustfilter-probe/main.go"): str(HERE / "oracle/main.go")
+        str(AGH / "cmd/adwardo-filter-probe/main.go"): str(HERE / "oracle/main.go")
     }}))
     binary = OUT / ("reference-linux" if linux else "reference")
     sp.run(["go", "build", "-mod=readonly", "-buildvcs=false", "-overlay", overlay,
-            "-o", binary, "./cmd/rustfilter-probe"], env=env, cwd=AGH, check=True)
+            "-o", binary, "./cmd/adwardo-filter-probe"], env=env, cwd=AGH, check=True)
     return binary
 
 

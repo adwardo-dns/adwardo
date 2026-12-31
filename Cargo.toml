@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rustfilter", "crates/rustdns", "crates/adwardo"]
+members = ["crates/adwardo-filter", "crates/adwardo-dns", "crates/adwardo"]
 resolver = "3"
 
 [workspace.package]

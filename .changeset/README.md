@@ -1,5 +1,10 @@
 # Adwardo changesets
 
+The first release uses one short note in `.changeset/initial-release.md`. While it
+is pending, skip individual changesets.
+
+## Subsequent releases
+
 Adwardo ships one binary. Choose `adwardo` for changes to any Rust crate or the dashboard.
 From the repository root, use Node.js 24 and the pnpm version in [package.json](../package.json).
 

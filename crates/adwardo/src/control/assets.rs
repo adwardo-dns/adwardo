@@ -8,7 +8,7 @@ use hyper::{HeaderMap, StatusCode, body::Bytes, http::response::Builder};
 
 use super::Reply;
 
-pub(super) fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {
+pub(crate) fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {
     Some(match path {
         "/" => (
             "text/html",
@@ -26,7 +26,7 @@ pub(super) fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {
     })
 }
 
-pub(super) fn panel(path: &str) -> Option<(&'static str, &'static [u8])> {
+pub(crate) fn panel(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
         "/" => Some((
             "text/html",
@@ -80,7 +80,7 @@ fn select(headers: &HeaderMap) -> Encoding {
     }
 }
 
-pub(super) fn serve(
+pub(crate) fn serve(
     response: Builder,
     headers: &HeaderMap,
     (kind, data): (&str, &'static [u8]),

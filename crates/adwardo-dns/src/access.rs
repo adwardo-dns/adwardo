@@ -4,9 +4,9 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use adwardo_filter::{BlockedHosts, RecordType};
 use hickory_proto::op::Query;
 use ipnet::IpNet;
-use rustfilter::{BlockedHosts, RecordType};
 
 use crate::clients::{Networks, network};
 use crate::{invalid, write_name};
@@ -68,7 +68,7 @@ impl Access {
         self.limiter.is_some() || !self.networks.is_empty() || !self.hosts.is_empty()
     }
 
-    /// Require an explicit allowlist with no catch-all prefix for private listeners.
+    /// Whether the configured allowlist excludes catch-all networks.
     pub fn restricted(&self) -> bool {
         self.allowlist && !self.networks.has_default_route()
     }
