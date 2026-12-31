@@ -1,5 +1,10 @@
-//! GL.iNet passes AGH's existing YAML at every startup. Read it without
-//! importing, normalizing or writing back any part of the firmware file.
+//! GL.iNet passes AGH's existing YAML at every startup. Keep its original
+//! layout on disk and apply listener restrictions only in memory.
+mod edit;
+pub(super) use edit::Document;
+pub use edit::{edit, publish, settings};
+
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use serde::Deserialize;
@@ -15,6 +20,7 @@ pub struct Panel {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Extra {
+    adwardo: Adwardo,
     bind_host: Option<IpAddr>,
     bind_port: Option<u16>,
     dns: Legacy,
@@ -22,6 +28,54 @@ struct Extra {
     filtering: Option<Filtering>,
     tls: Toggle,
     dhcp: Toggle,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Adwardo {
+    history: crate::history::Settings,
+    subscriptions: Vec<Subscription>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Subscription {
+    id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+}
+
+impl Adwardo {
+    fn apply(&self, config: &mut Config) -> Result<()> {
+        config.history = self.history;
+        if self.subscriptions.is_empty() {
+            return Ok(());
+        }
+        let mut sources = BTreeMap::new();
+        for entry in &self.subscriptions {
+            if entry.id == 0 || sources.insert(entry.id, Some(entry)).is_some() {
+                return Err("invalid or duplicate adwardo subscription ID".into());
+            }
+        }
+        for list in config
+            .filters
+            .iter_mut()
+            .chain(&mut config.whitelist_filters)
+        {
+            if let Some(entry) = sources.get_mut(&list.id) {
+                let entry = entry.take().ok_or("ambiguous adwardo subscription ID")?;
+                if list.subscribe.is_some() || list.sha256.is_some() {
+                    return Err("conflicting adwardo subscription settings".into());
+                }
+                list.subscribe = Some(true);
+                list.sha256.clone_from(&entry.sha256);
+            }
+        }
+        if sources.values().any(Option::is_some) {
+            return Err("unknown adwardo subscription ID".into());
+        }
+        Ok(())
+    }
 }
 
 // The factory preset predates the separate filtering and statistics sections.
@@ -120,6 +174,9 @@ fn localize(ip: IpAddr) -> IpAddr {
 }
 
 pub(super) fn consumes(path: &str) -> bool {
+    if path == "adwardo" || path.starts_with("adwardo.") {
+        return true;
+    }
     matches!(
         path,
         "bind_host"
@@ -220,8 +277,12 @@ fn parse(raw: &str, check: bool) -> Result<Config> {
 }
 
 pub(super) fn project(raw: &str, check: bool, warn: bool) -> Result<Config> {
-    let extra: Extra = serde_saphyr::from_str(raw)
-        .map_err(|_| "invalid GL.iNet filtering or statistics settings")?;
+    Ok(decode(raw, check, warn)?.0)
+}
+
+fn decode(raw: &str, check: bool, warn: bool) -> Result<(Config, Adwardo)> {
+    let mut extra: Extra = serde_saphyr::from_str(raw)
+        .map_err(|_| "invalid GL.iNet filtering, statistics or adwardo settings")?;
     if extra.tls.enabled || extra.dhcp.enabled {
         return Err("GL.iNet mode cannot replace active AGH TLS listeners or DHCP".into());
     }
@@ -231,6 +292,8 @@ pub(super) fn project(raw: &str, check: bool, warn: bool) -> Result<Config> {
         partial::project_for(raw, std::io::sink(), true)?
     };
     let mut config = super::parse(projected.as_deref().unwrap_or(raw))?;
+    let adwardo = std::mem::take(&mut extra.adwardo);
+    adwardo.apply(&mut config)?;
     let (days, rewrites) = match config._schema {
         Some(35) => current(extra)?,
         Some(14) => factory(&mut config, extra)?,
@@ -257,7 +320,7 @@ pub(super) fn project(raw: &str, check: bool, warn: bool) -> Result<Config> {
         http.address.set_ip(localize(http.address.ip()));
         config.panel = Some(Panel { days });
     }
-    Ok(config)
+    Ok((config, adwardo))
 }
 
 #[cfg(test)]

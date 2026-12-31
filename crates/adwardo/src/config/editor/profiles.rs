@@ -7,7 +7,7 @@ use ring::digest::Digest;
 use serde::{Deserialize, Serialize};
 
 use super::{Changes, EditError, Field, Invalid, current, lines, token, visible};
-use crate::config::{Client, Clients};
+use crate::config::{Client, Clients, glinet};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -99,6 +99,7 @@ impl Edit {
         self,
         clients: &mut Vec<Client>,
         changes: &mut Changes,
+        mut router: Option<&mut glinet::Document>,
     ) -> Result<(), EditError> {
         match self {
             Self::Remove { index } => {
@@ -106,6 +107,9 @@ impl Edit {
                     return Err(Invalid);
                 }
                 clients.remove(index);
+                if let Some(doc) = &mut router {
+                    doc.remove("persistent", index)?;
+                }
             }
             Self::Save {
                 index,
@@ -152,12 +156,21 @@ impl Edit {
                     if clients[i] == next {
                         return Ok(());
                     }
+                    if let Some(doc) = &mut router {
+                        doc.update_client(i, &clients[i], &next)?;
+                    }
                     clients[i] = next;
                 } else {
+                    if let Some(doc) = &mut router {
+                        doc.add("persistent", &next)?;
+                    }
                     clients.push(next);
                 }
             }
         }
-        changes.record("persistent", clients)
+        if router.is_none() {
+            changes.record("persistent", clients)?;
+        }
+        Ok(())
     }
 }

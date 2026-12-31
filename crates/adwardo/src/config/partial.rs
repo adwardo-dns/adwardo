@@ -1,4 +1,4 @@
-//! Project an AGH export onto Adwardo's schema only during explicit import.
+//! Project an AGH export onto Adwardo's schema for import or the GL.iNet runtime.
 //! Keep scalar spelling (including numeric-looking rules) and never log values.
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -159,6 +159,9 @@ impl<'a, W: Write> Import<'a, W> {
             if !seen.insert(key.clone()) {
                 return Err(format!("duplicate setting {}", self.path).into());
             }
+            if self.glinet && self.path == "history" {
+                return Err("use adwardo.history for GL.iNet history settings".into());
+            }
             let keep = fields.is_some_and(|f| f.contains(&key.as_ref()));
             if keep {
                 self.line(depth);
@@ -220,6 +223,15 @@ impl<'a, W: Write> Import<'a, W> {
                 }
             }
             Event::Scalar { value, style, .. } => {
+                if self.glinet
+                    && self.path == "http.address"
+                    && (style.is_single_quoted() || style.is_double_quoted())
+                {
+                    writeln!(
+                        self.report,
+                        "warning: GL.iNet Local Access may miss the web port when http.address is quoted. Use an unquoted address in the router YAML."
+                    )?;
+                }
                 if fields.is_some() {
                     self.output.push(' ');
                     match style {

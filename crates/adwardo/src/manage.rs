@@ -158,7 +158,7 @@ pub async fn execute(
         Operation::UpdateSettings | Operation::Access { .. } if paths.glinet => {
             let access = matches!(operation, Operation::Access { .. });
             let Some(edit) =
-                spawn_blocking(move || config::overrides::edit(&paths, &live, &body, access))
+                spawn_blocking(move || config::glinet::edit(&paths, &live, &body, access))
                     .await
                     .map_err(|_| EditError::Storage)??
             else {
@@ -202,15 +202,9 @@ pub async fn execute(
                 }
                 None
             };
-            let next = spawn_blocking(move || {
-                if paths.glinet {
-                    config::overrides::refresh(&paths, &live)
-                } else {
-                    config::refresh_lists(&paths, &live, kind)
-                }
-            })
-            .await
-            .map_err(|_| EditError::Storage)??;
+            let next = spawn_blocking(move || config::refresh_lists(&paths, &live, kind))
+                .await
+                .map_err(|_| EditError::Storage)??;
             if let Some(kind) = kind {
                 let old: std::collections::BTreeMap<_, _> = current
                     .engine
@@ -232,7 +226,7 @@ pub async fn execute(
         }
         Operation::ReadSettings | Operation::Clients if paths.glinet => {
             let clients = matches!(operation, Operation::Clients);
-            return spawn_blocking(move || config::overrides::settings(&paths, expected, clients))
+            return spawn_blocking(move || config::glinet::settings(&paths, expected, clients))
                 .await
                 .map_err(|_| EditError::Storage)?;
         }
@@ -262,7 +256,7 @@ pub async fn execute(
         let destination = destination.clone();
         spawn_blocking(move || {
             if destination.glinet {
-                config::overrides::publish(&destination, expected, &raw)
+                config::glinet::publish(&destination, expected, &raw)
             } else {
                 config::publish_edit(&destination.config, expected, &raw)
             }

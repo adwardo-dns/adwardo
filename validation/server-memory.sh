@@ -78,13 +78,13 @@ test -d /dev/shm
 if test "$1" = glinet; then
     mv Adwardo.yaml config.yaml
     cat >> config.yaml <<'YAML'
+  - "||saved.test^$dnsrewrite=192.0.2.91"
 schema_version: 35
 http: {address: '0.0.0.0:31080'}
+adwardo:
+  history: {queries: 1024, statistics: true}
 YAML
-    cat > Adwardo.overrides.json <<'JSON'
-{"queries":1024,"statistics":true,"user_rules":["||live.test^$dnsrewrite=192.0.2.90","||saved.test^$dnsrewrite=192.0.2.91"]}
-JSON
-    sha256sum config.yaml Adwardo.overrides.json > /dev/shm/inputs
+    sha256sum config.yaml > /dev/shm/inputs
     /adwardo --glinet 2>/dev/shm/service.log &
 else
     /adwardo 2>/dev/shm/service.log &
@@ -208,7 +208,7 @@ fi
 if test "$1" = glinet; then
     query saved.test 192.0.2.91
     sha256sum -c /dev/shm/inputs
-    echo "ok  GL.iNet override, immutable inputs, update and rollback"
+    echo "ok  GL.iNet YAML, unchanged inputs, update and rollback"
 fi
 if test "$1" = tmpfs || test "$1" = last-line || test "$1" = dashboard || test "$1" = glinet; then
     test "$(measure write_bytes io)" -eq 0

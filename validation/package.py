@@ -86,7 +86,8 @@ def package(docker_arch=None):
             binary = rust(True, server=True)
             stripped = stage / "adwardo"
             subprocess.run([rust_tool("rust-objcopy"), "--strip-all", binary, stripped], check=True)
-            files = [stripped, HERE / "trial.sh", HERE / "trial-lists.sh", HERE / "trial-rollback.sh"]
+            files = [stripped, HERE / "trial.sh", HERE / "trial-lists.sh", HERE / "trial-rollback.sh",
+                     ROOT / "scripts/glinet-config.sh"]
         credits = stage / "THIRD-PARTY.txt"
         cpu = "x86_64" if docker_arch == "amd64" else "aarch64"
         notices(credits, f"{cpu}-unknown-linux-musl")

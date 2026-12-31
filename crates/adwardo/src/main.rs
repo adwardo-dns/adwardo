@@ -36,7 +36,7 @@ adwardo [options]
       --import-config PATH  Validate and copy to WORK/Adwardo.yaml, then exit
       --allow-partial     With --import-config, skip and report unknown settings
   -h, --help              Show this help
-      --glinet            Use router login and save edits separately from GL.iNet YAML
+      --glinet            Use router login and save edits in GL.iNet config.yaml
       --no-check-update   Accepted for compatibility, Adwardo never self-updates
   -l, --logfile syslog    Use GL.iNet procd stderr logging
       --version           Print version

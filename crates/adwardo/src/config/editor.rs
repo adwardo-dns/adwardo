@@ -8,7 +8,7 @@ use ring::digest::Digest;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Config, EditError, List, MAX_CONFIG, Source, parse, persistence};
+use super::{Config, EditError, List, MAX_CONFIG, Source, glinet, parse, persistence};
 use EditError::{Conflict, Invalid};
 
 pub(crate) mod agh;
@@ -239,7 +239,12 @@ fn list_name(name: String) -> Result<String, EditError> {
     Ok(name)
 }
 
-fn edit_source(config: &mut Config, edit: SourceEdit, root: &mut Changes) -> Result<(), EditError> {
+fn edit_source(
+    config: &mut Config,
+    edit: SourceEdit,
+    root: &mut Changes,
+    mut router: Option<&mut glinet::Document>,
+) -> Result<(), EditError> {
     let split = config.filters.len();
     let allowlist = match &edit {
         SourceEdit::Add { allowlist, .. } => *allowlist,
@@ -269,14 +274,20 @@ fn edit_source(config: &mut Config, edit: SourceEdit, root: &mut Changes) -> Res
             let id = (1..).find(|id| !ids.contains(id)).ok_or(Invalid)?;
             // Validate even when protection is paused and no download occurs.
             Source::validate(&url, sha256.as_deref()).map_err(|_| Invalid)?;
-            lists.push(List {
+            let mut list = List {
                 id,
                 url,
                 enabled: true,
                 name: Some(list_name(name)?),
-                subscribe: Some(true),
-                sha256,
-            });
+                subscribe: None,
+                sha256: None,
+            };
+            if let Some(doc) = &mut router {
+                doc.add_source(key, &list, sha256.as_deref())?;
+            }
+            list.subscribe = Some(true);
+            list.sha256 = sha256;
+            lists.push(list);
         }
         SourceEdit::Update {
             index,
@@ -288,25 +299,30 @@ fn edit_source(config: &mut Config, edit: SourceEdit, root: &mut Changes) -> Res
             if enabled.0.is_none() && name.is_none() {
                 return Err(Invalid);
             }
-            let enabled = enabled.0.unwrap_or(list.enabled);
-            if enabled == list.enabled
-                && name.as_ref().is_none_or(|s| Some(s) == list.name.as_ref())
-            {
+            let mut fields = Changes::default();
+            fields.set("enabled", &mut list.enabled, enabled)?;
+            fields.set("name", &mut list.name, Field(name.map(Some)))?;
+            if fields.0.is_empty() {
                 return Ok(());
             }
-            list.enabled = enabled;
-            if name.is_some() {
-                list.name = name;
+            if let Some(doc) = &mut router {
+                doc.update(key, index - start, fields)?;
             }
         }
         SourceEdit::Remove { index } => {
             if index - start >= lists.len() {
                 return Err(Invalid);
             }
-            lists.remove(index - start);
+            let removed = lists.remove(index - start);
+            if let Some(doc) = &mut router {
+                doc.remove_source(key, index - start, removed.id)?;
+            }
         }
     }
-    root.record(key, lists)
+    if router.is_none() {
+        root.record(key, lists)?;
+    }
+    Ok(())
 }
 
 #[derive(Default, Deserialize)]
@@ -333,27 +349,17 @@ fn history<'de, D: Deserializer<'de>>(input: D) -> Result<History, D::Error> {
     input.deserialize_map(Object)
 }
 
-pub(super) enum Changes {
-    Yaml(BTreeMap<&'static str, String>),
-    Router { changed: bool },
-}
+#[derive(Default)]
+pub(super) struct Changes(pub(super) BTreeMap<&'static str, String>);
 
 impl Changes {
-    pub(super) fn is_empty(&self) -> bool {
-        match self {
-            Self::Yaml(fields) => fields.is_empty(),
-            Self::Router { changed } => !changed,
-        }
-    }
-
-    fn record(&mut self, key: &'static str, value: &impl Serialize) -> Result<(), EditError> {
-        match self {
-            Self::Yaml(fields) => {
-                fields.insert(key, serde_json::to_string(value).map_err(|_| Invalid)?);
-            }
-            // Router saves serialize just the differences after validation.
-            Self::Router { changed } => *changed = true,
-        }
+    pub(super) fn record(
+        &mut self,
+        key: &'static str,
+        value: &impl Serialize,
+    ) -> Result<(), EditError> {
+        self.0
+            .insert(key, serde_json::to_string(value).map_err(|_| Invalid)?);
         Ok(())
     }
 
@@ -391,15 +397,12 @@ impl Changes {
 
 pub fn patch(path: &Path, revision: Digest, body: &[u8]) -> Result<Option<String>, EditError> {
     let (mut raw, mut config) = current(path, revision)?;
-    let changes = apply(&mut config, revision, body)?;
-    if changes.iter().all(|(_, set)| set.is_empty()) {
+    let changes = apply(&mut config, revision, body, None)?;
+    if changes.iter().all(|(_, set)| set.0.is_empty()) {
         return Ok(None);
     }
     for (name, changes) in changes {
-        let Changes::Yaml(fields) = changes else {
-            return Err(Conflict);
-        };
-        persistence::patch(&mut raw, name, fields)?;
+        persistence::patch(&mut raw, name, changes.0)?;
     }
     if raw.len() as u64 > MAX_CONFIG {
         return Err(Invalid);
@@ -414,6 +417,7 @@ pub(super) fn apply(
     config: &mut Config,
     revision: Digest,
     body: &[u8],
+    mut router: Option<&mut glinet::Document>,
 ) -> Result<[(&'static str, Changes); 5], EditError> {
     if body.len() as u64 > MAX_CONFIG
         || body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
@@ -457,26 +461,18 @@ pub(super) fn apply(
             return Err(Invalid);
         }
     }
-    let router = config.panel.is_some();
-    let changes = || {
-        if router {
-            Changes::Router { changed: false }
-        } else {
-            Changes::Yaml(BTreeMap::new())
-        }
-    };
-    let mut root = changes();
+    let mut root = Changes::default();
     if let Some(edit) = input.source.0 {
-        edit_source(config, edit, &mut root)?;
+        edit_source(config, edit, &mut root, router.as_deref_mut())?;
     }
     root.set("user_rules", &mut config.user_rules, input.user_rules)?;
 
-    let mut clients = changes();
+    let mut clients = Changes::default();
     if let Some(edit) = input.client.0 {
-        edit.apply(&mut config.clients.persistent, &mut clients)?;
+        edit.apply(&mut config.clients.persistent, &mut clients, router)?;
     }
 
-    let mut logging = changes();
+    let mut logging = Changes::default();
     let h = &mut config.history;
     logging.set("queries", &mut h.queries, input.history.queries)?;
     logging.set(
@@ -487,7 +483,7 @@ pub(super) fn apply(
     logging.set("statistics", &mut h.statistics, input.history.statistics)?;
     h.validate().map_err(|_| Invalid)?;
 
-    let mut filtering = changes();
+    let mut filtering = Changes::default();
     let f = &mut config.filtering;
     filtering.option(
         "protection_enabled",
@@ -514,7 +510,7 @@ pub(super) fn apply(
         input.blocked_response_ttl,
     )?;
 
-    let mut dns = changes();
+    let mut dns = Changes::default();
     let d = &mut config.dns;
     dns.set("upstream_dns", &mut d.upstream_dns, input.upstream_dns)?;
     dns.set("fallback_dns", &mut d.fallback_dns, input.fallback_dns)?;

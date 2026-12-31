@@ -43,6 +43,19 @@ def run(binary, scratch, publisher, schema):
         result = subprocess.run(command + ["--check-config"], capture_output=True, timeout=5)
         check(result.returncode == 0 and result.stderr.count(b"pending first download") == 2
               and not publisher.requests, "offline check fetched or missed pending filters")
+        check(result.stderr.count(b"GL.iNet Local Access") == int(schema == 35),
+              "unexpected quoted address warning")
+        if schema == 35:
+            for quote in ("", "'"):
+                address = f"{quote}0.0.0.0:{server.web[1]}{quote}"
+                raw = (f"schema_version: 35\nhttp:\n  address: {address}\n"
+                       "dns:\n  port: 3053\n  upstream_dns: ['127.0.0.1:5353']\n")
+                server.path.write_text(raw)
+                result = subprocess.run(command + ["--check-config"], capture_output=True, timeout=5)
+                check(result.returncode == 0 and server.path.read_text() == raw
+                      and result.stderr.count(b"GL.iNet Local Access") == int(bool(quote))
+                      and address.encode() not in result.stderr, "router port preflight")
+            server.path.write_bytes(original)
         result = subprocess.run(command, capture_output=True, timeout=5)
         check(result.returncode != 0 and b"HTTP 503" in result.stderr and b"ready:" not in result.stderr,
               "started without a required filter")
@@ -104,27 +117,23 @@ def run(binary, scratch, publisher, schema):
                   "firmware cache modified")
             check(publisher.requests == pair * 4 and server.path.read_bytes() == original,
                   "unexpected download or firmware configuration write")
-        # A private edit changes DNS while the firmware YAML and cached filters
-        # stay untouched. A rejected reload must keep the last working policy.
-        overrides = server.path.parent / "Adwardo.overrides.json"
-        check(not overrides.exists(), "startup or reload created an override")
-        overrides.touch(mode=0o600)
+        # A rejected edit must keep the last working policy in memory.
         for edit, event, blocked in (
-            ({"user_rules": ["||override.test^"]}, "reloaded", True),
-            ({"http": {"address": "127.0.0.1:8000"}}, "reload failed", True),
+            ({"user_rules": ["||saved.test^"], "adwardo": {"history": {"queries": 8}}}, "reloaded", True),
+            ({"adwardo": {"unknown": True}}, "reload failed", True),
             ({}, "reloaded", False),
         ):
-            overrides.write_text(json.dumps(edit))
+            updated = json.dumps(json.loads(original) | edit).encode() if edit else original
+            server.path.write_bytes(updated)
             server.process.send_signal(signal.SIGHUP)
             server.wait(event)
-            dns("override.test", blocked)
+            dns("saved.test", blocked)
             dns("cached.test", True)
-            check(server.path.read_bytes() == original and deny_path.read_bytes() == data
+            check(server.path.read_bytes() == updated and deny_path.read_bytes() == data
                   and allow_path.read_bytes() == allow and publisher.requests == pair * 4,
-                  "override changed a firmware input or downloaded a list")
-            check(json.loads(overrides.read_text()) == edit, "reload rewrote the override")
+                  "reload wrote the configuration or cache, or downloaded a list")
     check(not list(scratch.iterdir()), "shutdown left private files")
-    print(f"ok  GL.iNet schema {schema} offline check, first download, cache handover, overrides, 32 DNS replies, eleven 401s, rollback and cleanup")
+    print(f"ok  GL.iNet schema {schema} offline check, first download, cache handover, YAML edits, 32 DNS replies, eleven 401s, rollback and cleanup")
 
 
 class Publisher(BaseHTTPRequestHandler):

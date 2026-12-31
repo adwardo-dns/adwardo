@@ -296,7 +296,7 @@ function App() {
           </div>
         </header>
         {router && view !== "overview" && view !== "queries" &&
-          <p className="router-note">Adwardo saves changes separately. Your original AdGuard Home settings stay intact.</p>}
+          <p className="router-note">Changes are saved in the router’s config.yaml. Restoring the original AdGuard Home backup discards these edits.</p>}
         <p id="message" ref={message} className={notice?.error ? "error" : undefined} role="status">{notice?.message}</p>
         <section id={view} key={dataUpdatedAt}>
           {page.view === "overview" && <Overview page={page}/>}

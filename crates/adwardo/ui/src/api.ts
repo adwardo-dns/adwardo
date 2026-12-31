@@ -127,7 +127,7 @@ export interface Decision {
 const errors: Record<number, string> = {
   400: "Invalid entry. Check addresses, rules and limits.",
   401: "Check your username and password.",
-  403: "This action requires a writable Adwardo.yaml.",
+  403: "This action requires a writable configuration file.",
   409: "Configuration changed or cannot be edited safely. Refresh this view before saving.",
   413: "Request too large.",
   429: "Another sign-in check is running. Try again shortly.",

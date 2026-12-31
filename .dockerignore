@@ -16,4 +16,6 @@
 **/.adwardo
 **/initial-password
 **/Adwardo.yaml
-**/Adwardo.overrides.json
+**/*.overrides.json
+**/config.yaml
+**/.adwardo-backup/

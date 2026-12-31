@@ -1,4 +1,4 @@
-//! Atomic writes for Adwardo's own files. Native edits preserve unrelated
+//! Atomic configuration writes. Targeted edits preserve unrelated
 //! YAML, including rule spelling, comments and user credentials.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -183,8 +183,26 @@ pub(super) fn current(path: &Path, expected: Digest) -> Result<String, EditError
     if path.file_name().is_none_or(|name| name != super::FILE_NAME) {
         return Err(EditError::ReadOnly);
     }
+    current_file(path, expected, false)
+}
+
+pub(super) fn current_file(
+    path: &Path,
+    expected: Digest,
+    glinet: bool,
+) -> Result<String, EditError> {
     let stat = path.symlink_metadata().map_err(|_| EditError::Conflict)?;
     if !stat.is_file() || stat.nlink() != 1 || stat.mode() & 0o222 == 0 {
+        return Err(EditError::ReadOnly);
+    }
+    if glinet
+        && (stat.mode() & 0o022 != 0
+            || stat.uid()
+                != directory(path)
+                    .metadata()
+                    .map_err(|_| EditError::Storage)?
+                    .uid())
+    {
         return Err(EditError::ReadOnly);
     }
     let raw = read(path).map_err(|_| EditError::Conflict)?;
@@ -294,7 +312,7 @@ pub(super) fn patch(
     let mut root = None;
     let mut insert = None;
     let mut empty = true;
-    let mut sequence: Option<(std::ops::Range<usize>, String)> = None;
+    let mut collection: Option<(std::ops::Range<usize>, String)> = None;
     let mut replacements = Vec::new();
     for result in Parser::new_from_str(raw) {
         let (event, span) = result.map_err(|_| EditError::Conflict)?;
@@ -311,66 +329,55 @@ pub(super) fn patch(
                 }
             }
             Event::Scalar { value, .. } if depth == 1 => key = Some((value, range.start)),
-            Event::MappingStart { .. } => {
-                if depth == 0 || depth == 1 && key.take().is_some_and(|(k, _)| k == section) {
-                    let flow = !range.is_empty();
-                    let separator = if flow {
-                        ", ".to_owned()
-                    } else {
-                        let before = raw.get(..range.start).ok_or(EditError::Conflict)?;
-                        let indent = before.rsplit('\n').next().unwrap_or_default();
-                        if !indent.trim().is_empty() {
-                            return Err(EditError::Conflict);
-                        }
-                        let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-                        format!("{newline}{indent}")
-                    };
-                    if depth == 0 && target == 2 {
-                        root = Some((range.end, separator));
-                    } else {
-                        insert = Some((range.end, separator));
+            Event::MappingStart { .. }
+                if depth == 0
+                    || depth == 1
+                        && target == 2
+                        && key.take().is_some_and(|(k, _)| k == section) =>
+            {
+                let flow = !range.is_empty();
+                let separator = if flow {
+                    ", ".to_owned()
+                } else {
+                    let before = raw.get(..range.start).ok_or(EditError::Conflict)?;
+                    let indent = before.rsplit('\n').next().unwrap_or_default();
+                    if !indent.trim().is_empty() {
+                        return Err(EditError::Conflict);
                     }
+                    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+                    format!("{newline}{indent}")
+                };
+                if depth == 0 && target == 2 {
+                    root = Some((range.end, separator));
+                } else {
+                    insert = Some((range.end, separator));
                 }
                 depth += 1;
             }
-            Event::MappingEnd { .. } => {
-                if depth == target && insert.is_some() {
-                    break;
-                }
-                // A block sequence can end with a flow map. Its closing brace
-                // belongs to the old sequence, after the last scalar.
-                if let Some((source, _)) = &mut sequence
-                    && !range.is_empty()
-                {
-                    source.end = range.end;
-                }
-                depth -= 1;
-            }
-            Event::SequenceStart { .. } => {
+            Event::MappingEnd { .. } if depth == target && insert.is_some() => break,
+            Event::MappingStart { .. } | Event::SequenceStart { .. } => {
                 if depth == target
                     && insert.is_some()
                     && let Some((name, start)) = key.take()
                     && let Some(value) = changes.remove(name.as_ref())
                 {
-                    sequence = Some((start..range.end, format!("\"{name}\": {value}")));
+                    collection = Some((start..range.end, format!("\"{name}\": {value}")));
                 }
                 depth += 1;
             }
-            Event::SequenceEnd { .. } => {
-                if depth == target + 1
-                    && let Some((mut source, value)) = sequence.take()
-                {
-                    if !range.is_empty() {
-                        source.end = range.end;
-                    }
-                    replacements.push((source, value));
-                } else if let Some((source, _)) = &mut sequence
+            Event::MappingEnd { .. } | Event::SequenceEnd { .. } => {
+                // A nested flow collection may close after the last scalar.
+                if let Some((source, _)) = &mut collection
                     && !range.is_empty()
                 {
-                    // Include a final nested array in a replaced client profile.
                     source.end = range.end;
                 }
                 depth -= 1;
+                if depth == target
+                    && let Some(value) = collection.take()
+                {
+                    replacements.push(value);
+                }
             }
             Event::Alias { .. } if depth == target && insert.is_some() => {
                 if key
@@ -381,7 +388,7 @@ pub(super) fn patch(
                 }
             }
             Event::Scalar { .. } | Event::Alias { .. } => {
-                if let Some((source, _)) = &mut sequence {
+                if let Some((source, _)) = &mut collection {
                     source.end = range.end;
                 }
             }
@@ -397,7 +404,11 @@ pub(super) fn patch(
                 .map(|(key, value)| format!("\"{key}\": {value}"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            raw.insert_str(at, &format!("\"{section}\": {{{fields}}}{separator}"));
+            if separator.starts_with(',') {
+                raw.insert_str(at, &format!("\"{section}\": {{{fields}}}{separator}"));
+            } else {
+                raw.insert_str(at, &format!("{section}: {{{fields}}}{separator}"));
+            }
             return Ok(());
         }
     };

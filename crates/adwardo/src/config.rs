@@ -14,8 +14,7 @@ use serde::Deserialize;
 use crate::Result;
 
 pub mod editor;
-mod glinet;
-pub mod overrides;
+pub mod glinet;
 mod partial;
 mod persistence;
 pub use persistence::{EditError, first_run, import, initialize, preview, save_access};
@@ -79,9 +78,6 @@ struct Clients {
 #[derive(Clone, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Client {
-    // Tracks a firmware profile through a rename or removal during a single edit.
-    #[serde(skip)]
-    firmware_index: Option<std::num::NonZeroUsize>,
     name: String,
     ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -498,7 +494,7 @@ pub fn check(paths: &Paths) -> Result<Checks> {
 fn check_input(paths: &Paths, raw: &str) -> Result<Checks> {
     let mut checks = Checks::default();
     let config = if paths.glinet {
-        overrides::prepare(paths, raw, true, false)?.0
+        glinet::project(raw, true, false)?
     } else {
         parse(raw)?
     };
@@ -511,12 +507,12 @@ fn check_input(paths: &Paths, raw: &str) -> Result<Checks> {
 
 pub fn prepare(paths: &Paths, previous: Option<&Prepared>) -> Result<Prepared> {
     let raw = read(&paths.config)?;
-    let (config, revision) = if paths.glinet {
-        overrides::prepare(paths, &raw, false, true)?
+    let config = if paths.glinet {
+        glinet::project(&raw, false, true)?
     } else {
-        (parse(&raw)?, persistence::revision(&raw))
+        parse(&raw)?
     };
-    let revision = config.http.as_ref().map(|_| revision);
+    let revision = config.http.as_ref().map(|_| persistence::revision(&raw));
     drop(raw);
     let mode = if previous.is_some() {
         Mode::Refresh(None)
@@ -568,7 +564,12 @@ pub fn refresh_lists(
     if persistence::revision(&raw).as_ref() != expected.as_ref() {
         return Err(EditError::Conflict);
     }
-    let config = parse(&raw).map_err(|_| EditError::Invalid)?;
+    let config = if paths.glinet {
+        glinet::project(&raw, false, false)
+    } else {
+        parse(&raw)
+    }
+    .map_err(|_| EditError::Invalid)?;
     load(
         paths,
         config,

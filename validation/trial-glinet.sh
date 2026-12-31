@@ -45,7 +45,6 @@ probe() {
 
 # Only synthetic configs run. Use the existing cached list and no public upstreams.
 for schema in 14 35; do
-    test ! -e Adwardo.overrides.json
     if test "$schema" = 14; then
         sed -e 's/bind_port: 3000/bind_port: 32080/' -e 's/port: 3053/port: 32053/' \
             -e '/^user_rules:/d' -e '/^clients:$/d' -e '/^  persistent: /d' \
@@ -91,22 +90,21 @@ YAML
     kill -HUP "$pid"
     wait_for reloaded
     probe 192.0.2.78
-    test ! -e Adwardo.overrides.json
+    cp config.yaml previous.yaml
     sha256sum config.yaml > firmware.sha256
     # This answer requires both the saved profile rename and the saved rule.
-    cat > Adwardo.overrides.json <<'JSON'
-{"clients":[{"action":"update","key":"name:Before","patch":{"name":"After"}}],"user_rules":["||trial.test^$client=After,dnsrewrite=192.0.2.79"]}
-JSON
+    sed -e 's/name: Before/name: After/' -e 's/dnsrewrite=192\.0\.2\.78/client=After,dnsrewrite=192.0.2.79/' \
+        previous.yaml > config.yaml
     : > events
     kill -HUP "$pid"
     wait_for reloaded
     probe 192.0.2.79
-    echo '{"clients":[{"action":"remove","key":"name:Missing"}]}' > Adwardo.overrides.json
+    echo 'adwardo: {unknown: true}' >> config.yaml
     : > events
     kill -HUP "$pid"
     wait_for 'reload failed'
     probe 192.0.2.79
-    echo '{}' > Adwardo.overrides.json
+    cp previous.yaml config.yaml
     : > events
     kill -HUP "$pid"
     wait_for reloaded
@@ -119,7 +117,6 @@ JSON
     test -z "$(ls -A scratch)"
     test ! -e Adwardo.yaml
     test ! -e .adwardo
-    rm Adwardo.overrides.json
     echo "PASS schema $schema, 12 UDP/TCP replies, 9 HTTP 401s, profile edits, rollback, revert, shutdown"
 done
 sha256sum -c originals
