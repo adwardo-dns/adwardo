@@ -154,6 +154,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/adwardo"))
     binary = parser.parse_args().binary
+    help_text = subprocess.check_output([binary, "--no-check-update", "--help"], timeout=5)
+    check(b"--glinet" in help_text and b"--no-check-update" not in help_text,
+          "CLI help should hide the compatibility-only flag")
     with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, TMPDIR=temp), \
             HTTPServer((HOST, 0), Publisher) as publisher:
         worker = threading.Thread(target=publisher.serve_forever)

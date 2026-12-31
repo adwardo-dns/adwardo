@@ -310,7 +310,7 @@ fn decode(raw: &str, check: bool, warn: bool) -> Result<(Config, Adwardo)> {
         }
     }
     // A stock wildcard is unnecessary for the local dnsmasq and web proxies.
-    // Keep normal ACL validation for explicit private DNS listeners.
+    // Explicit addresses and client rules still come from the firmware configuration.
     if let Some(ips) = &mut config.dns.bind_hosts {
         for ip in ips {
             *ip = localize(*ip);

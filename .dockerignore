@@ -2,6 +2,7 @@
 !Cargo.toml
 !Cargo.lock
 !LICENSE
+!docker/defaults.yaml
 !crates/*/Cargo.toml
 !crates/*/src/**
 !crates/rustfilter/benches/**

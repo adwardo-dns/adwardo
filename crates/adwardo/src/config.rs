@@ -37,7 +37,6 @@ pub fn missing(path: &Path) -> bool {
 #[derive(Clone)]
 pub struct Paths {
     pub glinet: bool,
-    pub container: bool,
     pub config: PathBuf,
     pub work: PathBuf,
     pub scratch: PathBuf,
@@ -233,27 +232,21 @@ struct Dns {
 
 impl Dns {
     fn access(&self) -> Result<Arc<rustdns::Access>> {
-        let lan = self
+        let non_loopback = self
             .bind_hosts
             .as_ref()
-            .is_some_and(|ips| ips.iter().any(|ip| !ip.is_loopback()));
-        let access = Arc::new(rustdns::Access::new(
+            .is_some_and(|ips| ips.iter().any(|ip| !ip.to_canonical().is_loopback()));
+        Ok(Arc::new(rustdns::Access::new(
             &self.allowed_clients,
             &self.disallowed_clients,
             &self.blocked_hosts,
-            self.ratelimit.unwrap_or(if lan { 20 } else { 0 }),
+            self.ratelimit.unwrap_or(if non_loopback { 20 } else { 0 }),
             (
                 self.ratelimit_subnet_len_ipv4.unwrap_or(24),
                 self.ratelimit_subnet_len_ipv6.unwrap_or(56),
             ),
             &self.ratelimit_whitelist,
-        )?);
-        if lan && !access.restricted() {
-            return Err(
-                "private DNS listeners require allowed_clients without catch-all networks".into(),
-            );
-        }
-        Ok(access)
+        )?))
     }
 }
 
@@ -443,31 +436,23 @@ fn parse(raw: &str) -> Result<Config> {
     })
 }
 
-fn validate_bind(bind: &Bind, container: bool) -> Result<()> {
+fn validate_bind(bind: &Bind) -> Result<()> {
     if bind.dns.is_empty() || bind.dns.len() > 8 {
         return Err("expected 1 to 8 DNS listen addresses".into());
     }
-    let mut unique = BTreeSet::new();
-    let wildcard = |ip: IpAddr| container && ip == Ipv4Addr::UNSPECIFIED;
-    for addr in &bind.dns {
-        let local = match addr.ip() {
-            IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-        };
-        if addr.port() == 0 || !(local || wildcard(addr.ip())) || !unique.insert(*addr) {
-            return Err("DNS needs unique loopback or private addresses and a nonzero port".into());
-        }
-        if wildcard(addr.ip()) && bind.dns.len() != 1 {
-            return Err("use the container DNS wildcard as the only bind address".into());
+    let overlap = |a: SocketAddr, b: SocketAddr| {
+        a.port() == b.port()
+            && a.is_ipv4() == b.is_ipv4()
+            && (a.ip() == b.ip() || a.ip().is_unspecified() || b.ip().is_unspecified())
+    };
+    for (index, &addr) in bind.dns.iter().enumerate() {
+        if addr.port() == 0 || bind.dns[..index].iter().any(|&other| overlap(addr, other)) {
+            return Err("DNS needs non-overlapping listeners and a nonzero port".into());
         }
     }
     if let Some(addr) = bind.http {
-        let overlap = bind.dns.iter().any(|dns| {
-            dns.port() == addr.port()
-                && (dns.ip() == addr.ip() || wildcard(dns.ip()) || wildcard(addr.ip()))
-        });
-        if !(addr.ip().is_loopback() || wildcard(addr.ip())) || addr.port() == 0 || overlap {
-            return Err("http.address must be a distinct loopback socket".into());
+        if addr.port() == 0 || bind.dns.iter().any(|&dns| overlap(addr, dns)) {
+            return Err("http.address must be a distinct socket with a nonzero port".into());
         }
         if bind.users.is_empty() && bind.panel.is_none() {
             return Err("http.address requires at least one authenticated user".into());
@@ -644,12 +629,15 @@ fn load(
             .bind_hosts
             .unwrap_or_else(|| vec![Ipv4Addr::LOCALHOST.into()])
             .into_iter()
-            .map(|ip| SocketAddr::new(ip, port))
+            .map(|ip| SocketAddr::new(ip.to_canonical(), port))
             .collect(),
-        http: http.map(|http| http.address),
+        http: http.map(|mut http| {
+            http.address.set_ip(http.address.ip().to_canonical());
+            http.address
+        }),
         users,
     };
-    validate_bind(&bind, paths.container)?;
+    validate_bind(&bind)?;
     if previous.is_some_and(|old| *old.bind != bind) {
         return Err("listener or user changes require a restart".into());
     }
@@ -775,7 +763,6 @@ mod tests {
     fn paths(dir: &tempfile::TempDir) -> Paths {
         Paths {
             glinet: false,
-            container: false,
             work: dir.path().into(),
             config: dir.path().join("input.yaml"),
             scratch: dir.path().join("lists"),
@@ -783,24 +770,25 @@ mod tests {
     }
 
     #[test]
-    fn container_keeps_dns_and_dashboard_restricted() {
+    fn explicit_listeners_accept_any_address_but_not_overlapping_sockets() {
         let dir = tempfile::tempdir().unwrap();
-        let mut paths = paths(&dir);
+        let paths = paths(&dir);
         let yaml = format!(
-            "{BASE}  bind_hosts: ['0.0.0.0']\n  allowed_clients: ['172.16.0.0/12']\n\
+            "{BASE}  bind_hosts: ['0.0.0.0', '::']\n\
              http: {{address: '0.0.0.0:3000'}}\nusers: [{{name: admin, password: '{}'}}]\n",
             bcrypt::hash("sample", 4).unwrap()
         );
-        assert!(check_input(&paths, &yaml).is_err());
-        assert!(check_input(&paths, &yaml.replace("['0.0.0.0']", "['127.0.0.1']")).is_err());
-        paths.container = true;
         check_input(&paths, &yaml).unwrap();
+        for address in ["[::]:3000", "192.0.2.1:3000", "[2001:db8::1]:3000"] {
+            check_input(&paths, &yaml.replace("0.0.0.0:3000", address)).unwrap();
+        }
         for bad in [
-            yaml.replace("172.16.0.0/12", "0.0.0.0/0"),
-            yaml.replace("['172.16.0.0/12']", "[]"),
-            yaml.replace("['0.0.0.0']", "['0.0.0.0', '127.0.0.1']"),
+            yaml.replace("'::'", "'127.0.0.1'"),
+            yaml.replace("'0.0.0.0'", "'::1'"),
+            yaml.replace("'0.0.0.0', '::'", "'127.0.0.1', '::ffff:127.0.0.1'"),
             yaml.replace("0.0.0.0:3000", "127.0.0.1:1053"),
-            yaml.replace("0.0.0.0:3000", "192.0.2.1:3000"),
+            yaml.replace("0.0.0.0:3000", "[::1]:1053"),
+            yaml.replace("0.0.0.0:3000", "[::]:0"),
             yaml.replace("127.0.0.1:5353", "127.0.0.1:1053"),
             yaml.split_once("users:").unwrap().0.to_owned(),
         ] {
@@ -809,10 +797,10 @@ mod tests {
     }
 
     #[test]
-    fn private_listeners_require_explicit_client_networks() {
+    fn client_rules_are_independent_of_listener_addresses() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
-        let yaml = format!("{BASE}  bind_hosts: ['192.168.10.1', 'fd12::1']\n");
+        let yaml = format!("{BASE}  bind_hosts: ['192.0.2.1', '2001:db8::1']\n");
         for acl in [
             "",
             "  disallowed_clients: ['192.168.10.2']\n",
@@ -820,31 +808,17 @@ mod tests {
             "  allowed_clients: ['0.0.0.0/0']\n",
             "  allowed_clients: ['::ffff:0.0.0.0/96']\n",
         ] {
-            fs::write(&paths.config, format!("{yaml}{acl}")).unwrap();
-            let err = prepare(&paths, None).err().unwrap().to_string();
-            assert!(err.contains("allowed_clients"), "{err}");
+            check_input(&paths, &format!("{yaml}{acl}")).unwrap();
         }
         let allow = "  allowed_clients: ['192.168.10.0/24', 'fd12::/64']\n";
-        for ip in [
-            "0.0.0.0",
-            "::",
-            "224.0.0.1",
-            "2001:db8::1",
-            "192.0.2.1",
-            "::ffff:192.168.10.1",
-        ] {
-            fs::write(
-                &paths.config,
-                format!("{BASE}  bind_hosts: ['{ip}']\n{allow}"),
-            )
-            .unwrap();
-            assert!(check(&paths).is_err());
-        }
         fs::write(&paths.config, format!("{yaml}{allow}")).unwrap();
-        check(&paths).unwrap();
         let live = prepare(&paths, None).unwrap();
+        assert!(live.settings.access.restricted());
         assert!(live.policy.access_list.is_empty());
-        fs::write(&paths.config, yaml).unwrap();
+        fs::write(&paths.config, &yaml).unwrap();
+        let updated = prepare(&paths, Some(&live)).unwrap();
+        assert!(!updated.settings.access.restricted());
+        fs::write(&paths.config, format!("{yaml}  allowed_clients: ['bad']\n")).unwrap();
         assert!(prepare(&paths, Some(&live)).is_err());
     }
 
@@ -872,7 +846,7 @@ mod tests {
             yaml.replace("127.0.0.1:8080", "192.168.10.1:8080"),
         )
         .unwrap();
-        assert!(prepare(&paths, None).is_err());
+        assert!(prepare(&paths, Some(&live)).is_err());
     }
 
     #[test]
@@ -975,7 +949,7 @@ mod tests {
             "  allowed_clients: ['127.0.0.1']\n  disallowed_clients: ['192.0.2.0/33']\n",
             "  blocked_hosts: ['/secret-passphrase']\n",
             "  upstream_timeout: 0s\n",
-            "  bind_hosts: ['0.0.0.0']\n",
+            "  bind_hosts: []\n",
             "  port: 0\n",
             "  upstream_dns: []\n",
             "  port: 5353\n",

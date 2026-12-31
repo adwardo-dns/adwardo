@@ -31,7 +31,6 @@ adwardo [options]
   -w, --work-dir PATH     Base for local lists (default current directory)
       --scratch-dir PATH  Private list storage (default WORK/.adwardo)
       --init-config       Create a private local dashboard and DNS config interactively
-      --container         Allow IPv4 wildcard listeners inside an isolated container
       --healthcheck       Check the dashboard at 127.0.0.1:3000 and exit
       --show-initial-password    Print ./initial-password (standalone)
       --remove-initial-password  Delete ./initial-password (standalone)
@@ -40,7 +39,6 @@ adwardo [options]
       --allow-partial     With --import-config, skip and report unknown settings
   -h, --help              Show this help
       --glinet            Use router login and save edits in GL.iNet config.yaml
-      --no-check-update   Accepted for compatibility, Adwardo never self-updates
   -l, --logfile syslog    Use GL.iNet procd stderr logging
       --version           Print version
 
@@ -63,7 +61,6 @@ fn start() -> Result<()> {
     let mut config = None;
     let mut scratch = None;
     let mut glinet = false;
-    let mut container = false;
     let mut syslog = false;
     let mut check = false;
     let mut init = false;
@@ -80,7 +77,6 @@ fn start() -> Result<()> {
             Some("-w" | "--work-dir") => work = path()?,
             Some("--scratch-dir") => scratch = Some(path()?),
             Some("--glinet") => glinet = true,
-            Some("--container") => container = true,
             Some("--healthcheck") => return healthcheck(),
             // Only explicit local invocations may read or remove the first-run file.
             Some("--show-initial-password") if standalone => {
@@ -89,6 +85,7 @@ fn start() -> Result<()> {
             Some("--remove-initial-password") if standalone => {
                 return config::initial_password(&work, true);
             }
+            // Accepted for existing firmware launchers.
             Some("--no-check-update") => {}
             Some("-l" | "--logfile") => {
                 if args.next().is_none_or(|value| value != "syslog") {
@@ -114,9 +111,6 @@ fn start() -> Result<()> {
     if syslog && !glinet {
         return Err("-l syslog requires --glinet under procd".into());
     }
-    if container && (glinet || init) {
-        return Err("--container cannot be combined with --glinet or --init-config".into());
-    }
     if init && (check || glinet || import.is_some() || config.is_some()) {
         return Err("--init-config only creates a new native Adwardo.yaml".into());
     }
@@ -139,7 +133,6 @@ fn start() -> Result<()> {
     let automatic = !glinet && config.is_none();
     let paths = Paths {
         glinet,
-        container,
         config: config.unwrap_or_else(|| {
             if glinet {
                 work.join("config.yaml")

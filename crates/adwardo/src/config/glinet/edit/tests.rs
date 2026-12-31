@@ -26,7 +26,6 @@ fn fixture(text: &str) -> (tempfile::TempDir, Paths) {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths {
         glinet: true,
-        container: false,
         config: dir.path().join("config.yaml"),
         work: dir.path().into(),
         scratch: dir.path().join("scratch"),

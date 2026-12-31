@@ -621,7 +621,7 @@ def partial_import_checks(binary):
         for invalid in (
             dict(dns=dict(config["dns"], port=0)),
             dict(dns=dict(config["dns"], enable_dnssec="invalid")),
-            dict(dns=dict(config["dns"], bind_hosts=["192.168.10.1"])),
+            dict(dns=dict(config["dns"], bind_hosts=["0.0.0.0", HOST])),
             dict(http=dict(address="127.0.0.1:8080")),
             dict(filters=filters),
         ):
@@ -630,6 +630,7 @@ def partial_import_checks(binary):
             result = subprocess.run(command, capture_output=True, text=True, timeout=5)
             check(result.returncode != 0 and not output.exists(), "accepted invalid partial import")
             check("secret-value" not in result.stderr and source.read_text() == raw, "unsafe failure")
+        config["dns"].update(bind_hosts=["0.0.0.0", "::"], port=53, upstream_dns=["1.1.1.1"])
         raw = json.dumps(dict(config, filters=filters))
         source.write_text(raw)
         cache = root / "data/filters/11.txt"

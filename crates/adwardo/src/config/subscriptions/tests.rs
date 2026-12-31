@@ -27,7 +27,6 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             glinet: false,
-            container: false,
             config: dir.path().join("Adwardo.yaml"),
             scratch: dir.path().join("scratch"),
             work: dir.path().to_owned(),
@@ -155,7 +154,6 @@ fn glinet_rejects_bad_or_unavailable_offline_sources() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths {
         glinet: true,
-        container: false,
         config: dir.path().join("config.yaml"),
         scratch: dir.path().join("scratch"),
         work: dir.path().to_owned(),

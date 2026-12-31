@@ -210,8 +210,8 @@ impl Resolver {
         }
     }
 
-    /// Whether a configured primary, scoped or fallback server resolves to
-    /// this exact address and port, including bootstrapped hostname targets.
+    /// Whether a primary, scoped or fallback server resolves to a socket
+    /// covered by this listener, including addresses learned during bootstrap.
     pub fn forwards_to(&self, addr: SocketAddr) -> bool {
         self.upstreams.forwards_to(addr)
     }

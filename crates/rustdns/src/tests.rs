@@ -732,6 +732,39 @@ async fn scoped_addresses_keep_distinct_zones_until_aaaa_encoding() {
 }
 
 #[tokio::test]
+async fn wildcard_listener_only_conflicts_with_local_targets_of_the_same_family_and_port() {
+    let v4 = "0.0.0.0:53".parse().unwrap();
+    let v6 = "[::]:53".parse().unwrap();
+    let mut s = settings();
+    s.upstream_dns = vec!["1.1.1.1".into(), "2606:4700:4700::1111".into()];
+    s.bootstrap_dns = vec!["192.0.2.53:53".parse().unwrap()];
+    s.fallback_dns = vec!["tcp://127.0.0.1:5353".into()];
+    validate(&s, &[v4, v6]).unwrap();
+    let resolver = fixture(s.clone(), "").await;
+    assert!(!resolver.forwards_to(v4));
+    assert!(!resolver.forwards_to(v6));
+
+    s.bootstrap_dns = vec!["[::1]:53".parse().unwrap()];
+    validate(&s, &[v4]).unwrap();
+    assert!(validate(&s, &[v6]).is_err());
+    s.bootstrap_dns.clear();
+    s.fallback_dns = vec!["tcp://[::ffff:127.0.0.1]:53".into()];
+    validate(&s, &[v6]).unwrap();
+    assert!(validate(&s, &[v4]).is_err());
+    let resolver = fixture(s.clone(), "").await;
+    assert!(resolver.forwards_to(v4));
+    assert!(!resolver.forwards_to(v6));
+
+    s.fallback_dns.clear();
+    for interface in if_addrs::get_if_addrs().unwrap() {
+        let ip = interface.ip().to_canonical();
+        s.upstream_dns = vec![SocketAddr::new(ip, 53).to_string()];
+        assert!(validate(&s, &[v4, v6]).is_err());
+        validate(&s, &[if ip.is_ipv4() { v6 } else { v4 }]).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn forwarding_check_covers_all_routes_and_ports() {
     let mut s = settings();
     s.upstream_dns

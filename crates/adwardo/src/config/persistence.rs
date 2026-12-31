@@ -16,6 +16,7 @@ use tempfile::NamedTempFile;
 
 use super::{MAX_CONFIG, Paths, Policy, check_input, parse, read};
 
+const NATIVE_DEFAULTS: &str = include_str!("defaults.yaml");
 const PASSWORD_FILE: &str = "initial-password";
 const PASSWORD_BYTES: usize = 18;
 
@@ -107,7 +108,13 @@ pub fn first_run(paths: &Paths) -> crate::Result<PathBuf> {
         ),
         None => None,
     };
-    let (raw, password) = initial_config(paths, upstream.as_deref())?;
+    let defaults = Path::new("/etc/adwardo/defaults.yaml");
+    let raw = if super::missing(defaults) {
+        NATIVE_DEFAULTS.to_owned()
+    } else {
+        read(defaults)?
+    };
+    let (raw, password) = initial_config(paths, raw, upstream.as_deref())?;
     let path = paths.work.join(PASSWORD_FILE);
     // Publish the login first so a crash cannot leave an inaccessible dashboard.
     publish(&path, &format!("{password}\n"), None)
@@ -156,46 +163,41 @@ pub fn initial_password(work: &Path, remove: bool) -> crate::Result<()> {
 }
 
 pub fn initialize(paths: &Paths, upstream: Option<&str>) -> crate::Result<String> {
-    let (raw, password) = initial_config(paths, upstream)?;
+    let (raw, password) = initial_config(paths, NATIVE_DEFAULTS.to_owned(), upstream)?;
     create(&paths.config, &raw)?;
     Ok(password)
 }
 
-fn initial_config(paths: &Paths, upstream: Option<&str>) -> crate::Result<(String, String)> {
+fn initial_config(
+    paths: &Paths,
+    mut raw: String,
+    upstream: Option<&str>,
+) -> crate::Result<(String, String)> {
     use std::os::unix::fs::DirBuilderExt;
 
-    let upstreams = match upstream {
-        None => &["1.1.1.1", "1.0.0.1"][..],
-        Some(value)
-            if value.is_empty()
-                || value.trim() != value
-                || value.starts_with("[/")
-                || value.chars().any(char::is_control) =>
+    if let Some(value) = upstream {
+        if value.is_empty()
+            || value.trim() != value
+            || value.starts_with("[/")
+            || value.chars().any(char::is_control)
         {
             return Err("setup requires one unscoped DNS upstream".into());
         }
-        Some(_) => upstream.as_slice(),
-    };
+        let changes = BTreeMap::from([("upstream_dns", serde_json::to_string(&[value])?)]);
+        patch(&mut raw, "dns", changes).map_err(|_| "cannot set upstream in defaults")?;
+    }
     let mut bytes = [0; PASSWORD_BYTES];
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| "cannot generate admin password")?;
     let password = BASE64_URL_SAFE_NO_PAD.encode(bytes);
     let hash = bcrypt::non_truncating_hash(&password, 10)?;
-    let (host, access) = if paths.container {
-        (
-            "0.0.0.0",
-            "  allowed_clients: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']\n",
-        )
-    } else {
-        ("127.0.0.1", "")
-    };
-    let raw = format!(
-        "dns:\n  bind_hosts: ['{host}']\n  port: 1053\n  upstream_dns: {}\n\
-         {access}http:\n  address: '{host}:3000'\n\
-         users:\n  - name: admin\n    password: '{hash}'\n",
-        serde_json::to_string(upstreams)?,
-    );
+    let users = format!("[{{name: admin, password: '{hash}'}}]");
+    patch(&mut raw, "", BTreeMap::from([("users", users)]))
+        .map_err(|_| "cannot set admin account in defaults")?;
+    if raw.len() as u64 > MAX_CONFIG {
+        return Err("initial configuration exceeds 2 MiB".into());
+    }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -478,7 +480,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             glinet: false,
-            container: false,
             config: dir.path().join(FILE_NAME),
             scratch: dir.path().join("lists"),
             work: dir.path().to_owned(),
@@ -495,7 +496,6 @@ mod tests {
         let work = temp.path().join("private");
         let paths = Paths {
             glinet: false,
-            container: false,
             config: work.join(FILE_NAME),
             scratch: work.join("lists"),
             work,
@@ -535,7 +535,6 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths {
             glinet: false,
-            container: false,
             work: temp.path().into(),
             config: temp.path().join(FILE_NAME),
             scratch: temp.path().join("lists"),
@@ -660,10 +659,19 @@ mod tests {
             format!("{BASE}  bind_hosts: ['192.168.10.1']\n  allowed_clients: ['192.168.10.2']\n");
         fs::write(&path, &lan).unwrap();
         assert!(matches!(
-            save_access(&path, revision(&lan), b"{}"),
+            save_access(&path, revision(&lan), br#"{"allowed_clients":["bad"]}"#),
             Err(EditError::Invalid)
         ));
         assert_eq!(contents(&path), lan);
+        let cleared = save_access(&path, revision(&lan), b"{}").unwrap().unwrap();
+        assert!(!cleared.access.restricted());
+        assert!(
+            parse(&contents(&path))
+                .unwrap()
+                .dns
+                .allowed_clients
+                .is_empty()
+        );
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
