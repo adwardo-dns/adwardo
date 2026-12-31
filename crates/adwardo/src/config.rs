@@ -11,12 +11,20 @@ use rustdns::Settings;
 use rustfilter::{Counts, Engine, ListKind};
 use serde::Deserialize;
 
-use crate::Result;
+use crate::{
+    Result,
+    auth::local::{self, User},
+    vendors::{Platform, Web},
+};
+
+mod backend;
+use backend::Purpose;
 
 pub mod editor;
-pub mod glinet;
+mod glinet;
 mod partial;
 mod persistence;
+pub(crate) use persistence::revision;
 pub use persistence::{
     EditError, first_run, import, initial_password, initialize, preview, save_access,
 };
@@ -36,7 +44,7 @@ pub fn missing(path: &Path) -> bool {
 
 #[derive(Clone)]
 pub struct Paths {
-    pub glinet: bool,
+    pub platform: Platform,
     pub config: PathBuf,
     pub work: PathBuf,
     pub scratch: PathBuf,
@@ -46,7 +54,7 @@ pub struct Paths {
 #[serde(deny_unknown_fields)]
 struct Config {
     #[serde(skip)]
-    panel: Option<glinet::Panel>,
+    web: Web,
     #[serde(skip)]
     firmware_rules: Vec<String>,
     #[serde(default)]
@@ -262,10 +270,10 @@ struct Filtering {
 
 #[derive(Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct List {
-    id: u64,
-    enabled: bool,
-    url: String,
+pub(crate) struct List {
+    pub id: u64,
+    pub enabled: bool,
+    pub url: String,
     #[serde(
         default,
         deserialize_with = "subscriptions::parse_flag",
@@ -286,17 +294,10 @@ struct Http {
     agh_api: bool,
 }
 
-#[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct User {
-    pub name: String,
-    pub password: String,
-}
-
 // Listener and credential changes require restarting both services together.
 #[derive(PartialEq)]
 pub struct Bind {
-    pub panel: Option<glinet::Panel>,
+    pub web: Web,
     pub dns: Vec<SocketAddr>,
     pub http: Option<SocketAddr>,
     pub users: Vec<User>,
@@ -309,7 +310,7 @@ pub struct Policy {
     pub history: Option<Arc<crate::history::History>>,
     pub protection: bool,
     pub filtering: bool,
-    pub(crate) agh: Option<Arc<editor::agh::Catalog>>,
+    pub(crate) agh: Option<Arc<crate::api::adguard::Catalog>>,
     pub access_list: Bytes,
 }
 
@@ -454,24 +455,11 @@ fn validate_bind(bind: &Bind) -> Result<()> {
         if addr.port() == 0 || bind.dns.iter().any(|&dns| overlap(addr, dns)) {
             return Err("http.address must be a distinct socket with a nonzero port".into());
         }
-        if bind.users.is_empty() && bind.panel.is_none() {
+        if bind.users.is_empty() && bind.web.requires_local_login() {
             return Err("http.address requires at least one authenticated user".into());
         }
     }
-    let mut names = BTreeSet::new();
-    for user in &bind.users {
-        if user.name.is_empty() || user.name.contains(':') || !names.insert(&user.name) {
-            return Err("invalid or duplicate user name".into());
-        }
-        let hash = user
-            .password
-            .parse::<bcrypt::HashParts>()
-            .map_err(|_| "user password must be a bcrypt hash")?;
-        if !(4..=15).contains(&hash.get_cost()) {
-            return Err("bcrypt cost must be between 4 and 15".into());
-        }
-    }
-    Ok(())
+    local::validate(&bind.users)
 }
 
 pub fn check(paths: &Paths) -> Result<Checks> {
@@ -480,11 +468,7 @@ pub fn check(paths: &Paths) -> Result<Checks> {
 
 fn check_input(paths: &Paths, raw: &str) -> Result<Checks> {
     let mut checks = Checks::default();
-    let config = if paths.glinet {
-        glinet::project(raw, true, false)?
-    } else {
-        parse(raw)?
-    };
+    let config = paths.platform.decode(raw, Purpose::Check)?;
     load(paths, config, None, None, Some(&mut checks), Mode::Check)?;
     for (&id, report) in &checks.lists {
         skipped(id, &report.counts);
@@ -494,11 +478,7 @@ fn check_input(paths: &Paths, raw: &str) -> Result<Checks> {
 
 pub fn prepare(paths: &Paths, previous: Option<&Prepared>) -> Result<Prepared> {
     let raw = read(&paths.config)?;
-    let config = if paths.glinet {
-        glinet::project(&raw, false, true)?
-    } else {
-        parse(&raw)?
-    };
+    let config = paths.platform.decode(&raw, Purpose::Startup)?;
     let revision = config.http.as_ref().map(|_| persistence::revision(&raw));
     drop(raw);
     let mode = if previous.is_some() {
@@ -509,36 +489,7 @@ pub fn prepare(paths: &Paths, previous: Option<&Prepared>) -> Result<Prepared> {
     load(paths, config, revision, previous, None, mode)
 }
 
-/// Reuse verified subscriptions during settings edits. Refreshes are explicit.
-pub fn stage_edit(
-    paths: &Paths,
-    live: &Prepared,
-    body: &[u8],
-) -> std::result::Result<Option<(Prepared, String)>, EditError> {
-    let expected = live.revision.ok_or(EditError::ReadOnly)?;
-    let Some(raw) = editor::patch(&paths.config, expected, body)? else {
-        return Ok(None);
-    };
-    let config = parse(&raw).map_err(|_| EditError::Invalid)?;
-    let next = load(
-        paths,
-        config,
-        Some(persistence::revision(&raw)),
-        Some(live),
-        None,
-        Mode::Edit,
-    )
-    .map_err(|_| EditError::Invalid)?;
-    Ok(Some((next, raw)))
-}
-
-pub fn publish_edit(
-    path: &Path,
-    expected: ring::digest::Digest,
-    raw: &str,
-) -> std::result::Result<(), EditError> {
-    persistence::publish(path, raw, Some(expected))
-}
+pub use backend::{publish_edit, settings, stage_edit};
 
 /// A list refresh must not accidentally activate an unrelated external YAML edit.
 pub fn refresh_lists(
@@ -551,12 +502,10 @@ pub fn refresh_lists(
     if persistence::revision(&raw).as_ref() != expected.as_ref() {
         return Err(EditError::Conflict);
     }
-    let config = if paths.glinet {
-        glinet::project(&raw, false, false)
-    } else {
-        parse(&raw)
-    }
-    .map_err(|_| EditError::Invalid)?;
+    let config = paths
+        .platform
+        .decode(&raw, Purpose::Read)
+        .map_err(|_| EditError::Invalid)?;
     load(
         paths,
         config,
@@ -588,7 +537,7 @@ fn load(
     mode: Mode,
 ) -> Result<Prepared> {
     let Config {
-        panel,
+        web,
         history,
         dns,
         clients,
@@ -609,8 +558,11 @@ fn load(
         http.as_ref().filter(|_| revision.is_some()),
     )?;
     let hours = filtering.filters_update_interval.unwrap_or(24);
-    if !paths.glinet && revision.is_some() && http.as_ref().is_some_and(|h| h.agh_api) {
-        policy.agh = Some(Arc::new(editor::agh::Catalog::new(
+    if paths.platform.supports_agh_api()
+        && revision.is_some()
+        && http.as_ref().is_some_and(|h| h.agh_api)
+    {
+        policy.agh = Some(Arc::new(crate::api::adguard::Catalog::new(
             hours,
             history,
             &filters,
@@ -624,7 +576,7 @@ fn load(
     let port = dns.port.unwrap_or(1053);
     let access = dns.access()?;
     let bind = Bind {
-        panel,
+        web,
         dns: dns
             .bind_hosts
             .unwrap_or_else(|| vec![Ipv4Addr::LOCALHOST.into()])
@@ -693,15 +645,9 @@ fn load(
                 } else {
                     paths.work.join(&list.url)
                 };
-                // Only a missing firmware cache permits an implicit download.
-                // Unreadable files and broken symlinks still fail validation.
-                let subscribe = match list.subscribe {
-                    Some(enabled) => enabled,
-                    None if paths.glinet && remote => path
-                        .symlink_metadata()
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-                    None => false,
-                };
+                let subscribe = list
+                    .subscribe
+                    .unwrap_or_else(|| remote && paths.platform.subscribe_if_missing(&path));
                 if subscribe {
                     subscriptions.push(
                         Source::new(list.id, kind, list.url, list.sha256)
@@ -762,7 +708,7 @@ mod tests {
 
     fn paths(dir: &tempfile::TempDir) -> Paths {
         Paths {
-            glinet: false,
+            platform: crate::vendors::Platform::Native,
             work: dir.path().into(),
             config: dir.path().join("input.yaml"),
             scratch: dir.path().join("lists"),

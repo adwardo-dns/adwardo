@@ -9,18 +9,10 @@ use ring::digest::Digest;
 
 use super::{Subscription, decode, project};
 use crate::config::{
-    Client, EditError, List, MAX_CONFIG, Mode, Paths, Prepared, editor, load, persistence, read,
+    Client, Config, EditError, List, MAX_CONFIG, Paths, Platform, editor, persistence, read,
 };
-use EditError::{Conflict, Invalid, ReadOnly, Storage};
+use EditError::{Conflict, Invalid, Storage};
 use editor::Changes;
-
-fn current(paths: &Paths, expected: Digest) -> Result<String, EditError> {
-    let path = &paths.config;
-    if !paths.glinet || path.file_name().is_none_or(|name| name != "config.yaml") {
-        return Err(ReadOnly);
-    }
-    persistence::current_file(path, expected, true)
-}
 
 pub fn settings(paths: &Paths, expected: Digest, clients: bool) -> Result<Bytes, EditError> {
     let raw = read(&paths.config).map_err(|_| Storage)?;
@@ -35,7 +27,7 @@ pub fn settings(paths: &Paths, expected: Digest, clients: bool) -> Result<Bytes,
     }
 }
 
-pub(in crate::config) struct Document {
+struct Document {
     raw: String,
     subscriptions: Vec<Subscription>,
     changed: bool,
@@ -47,37 +39,7 @@ impl Document {
         persistence::patch(&mut self.raw, section, changes.0)
     }
 
-    pub(in crate::config) fn add_source(
-        &mut self,
-        key: &str,
-        list: &List,
-        sha256: Option<&str>,
-    ) -> Result<(), EditError> {
-        // Keep the AGH list record in its native format.
-        self.add(key, list)?;
-        self.subscriptions.push(Subscription {
-            id: list.id,
-            sha256: sha256.map(str::to_owned),
-        });
-        Ok(())
-    }
-
-    pub(in crate::config) fn remove_source(
-        &mut self,
-        key: &str,
-        index: usize,
-        id: u64,
-    ) -> Result<(), EditError> {
-        self.subscriptions.retain(|entry| entry.id != id);
-        self.remove(key, index)
-    }
-
-    pub(in crate::config) fn update_client(
-        &mut self,
-        index: usize,
-        old: &Client,
-        new: &Client,
-    ) -> Result<(), EditError> {
+    fn update_client(&mut self, index: usize, old: &Client, new: &Client) -> Result<(), EditError> {
         let mut fields = Changes::default();
         macro_rules! compare {
             ($($field:ident),+) => {
@@ -100,41 +62,88 @@ impl Document {
     }
 }
 
-pub fn edit(
+impl editor::Rows for Document {
+    fn source(
+        &mut self,
+        key: &'static str,
+        lists: &[List],
+        change: editor::SourceChange,
+    ) -> Result<(), EditError> {
+        use editor::SourceChange::*;
+        match change {
+            Added => {
+                // Keep the AGH list record in its native format.
+                #[derive(serde::Serialize)]
+                struct Entry<'a> {
+                    id: u64,
+                    url: &'a str,
+                    enabled: bool,
+                    name: Option<&'a str>,
+                }
+                let list = lists.last().ok_or(Invalid)?;
+                self.add(
+                    key,
+                    &Entry {
+                        id: list.id,
+                        url: &list.url,
+                        enabled: list.enabled,
+                        name: list.name.as_deref(),
+                    },
+                )?;
+                self.subscriptions.push(Subscription {
+                    id: list.id,
+                    sha256: list.sha256.clone(),
+                });
+                Ok(())
+            }
+            Updated(index, fields) => self.update(key, index, fields),
+            Removed(index, id) => {
+                self.subscriptions.retain(|entry| entry.id != id);
+                self.remove(key, index)
+            }
+        }
+    }
+
+    fn client(
+        &mut self,
+        clients: &[Client],
+        change: editor::ClientChange<'_>,
+    ) -> Result<(), EditError> {
+        use editor::ClientChange::*;
+        match change {
+            Added => self.add("persistent", clients.last().ok_or(Invalid)?),
+            Updated(index, old) => self.update_client(index, old, &clients[index]),
+            Removed(index) => self.remove("persistent", index),
+        }
+    }
+}
+
+pub(in crate::config) fn patch(
     paths: &Paths,
-    live: &Prepared,
+    expected: Digest,
     body: &[u8],
-    access: bool,
-) -> Result<Option<(Prepared, String)>, EditError> {
-    let expected = live.revision.ok_or(ReadOnly)?;
-    let raw = current(paths, expected)?;
+) -> Result<Option<(Config, String)>, EditError> {
+    let raw = persistence::current_file(Platform::GlInet, &paths.config, expected)?;
     let (mut config, extra) = decode(&raw, false, false).map_err(|_| Conflict)?;
     let mut doc = Document {
         raw,
         subscriptions: extra.subscriptions,
         changed: false,
     };
-    if access {
-        doc.patch(
-            "dns",
-            Changes(persistence::apply_access(&mut config.dns, body)?),
-        )?;
-    } else {
-        let count = doc.subscriptions.len();
-        let changes = editor::apply(&mut config, expected, body, Some(&mut doc))?;
-        let mut adwardo = Changes::default();
-        for (name, fields) in changes {
-            match name {
-                "history" if !fields.0.is_empty() => adwardo.record("history", &config.history)?,
-                "filtering" if config._schema == Some(14) => doc.patch("dns", fields)?,
-                _ => doc.patch(name, fields)?,
-            }
+    let count = doc.subscriptions.len();
+    let changes = editor::apply(&mut config, expected, body, &mut doc)?;
+    let mut adwardo = Changes::default();
+    for (name, fields) in changes {
+        match name {
+            "history" if !fields.0.is_empty() => adwardo.record("history", &config.history)?,
+            "filtering" if config._schema == Some(14) => doc.patch("dns", fields)?,
+            _ => doc.patch(name, fields)?,
         }
-        if doc.subscriptions.len() != count {
-            adwardo.record("subscriptions", &doc.subscriptions)?;
-        }
-        doc.patch("adwardo", adwardo)?;
     }
+    if doc.subscriptions.len() != count {
+        adwardo.record("subscriptions", &doc.subscriptions)?;
+    }
+    doc.patch("adwardo", adwardo)?;
     if !doc.changed {
         return Ok(None);
     }
@@ -145,21 +154,5 @@ pub fn edit(
     if project(&raw, false, false).map_err(|_| Conflict)? != config {
         return Err(Conflict);
     }
-    let next = load(
-        paths,
-        config,
-        Some(persistence::revision(&raw)),
-        Some(live),
-        None,
-        Mode::Edit,
-    )
-    .map_err(|_| Invalid)?;
-    Ok(Some((next, raw)))
-}
-
-pub fn publish(paths: &Paths, expected: Digest, raw: &str) -> Result<(), EditError> {
-    persistence::publish_checked(&paths.config, raw, || {
-        current(paths, expected)?;
-        Ok(true)
-    })
+    Ok(Some((config, raw)))
 }

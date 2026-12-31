@@ -39,7 +39,7 @@ struct History {
 }
 
 pub struct Window {
-    days: u8,
+    pub(super) days: u8,
     history: Mutex<History>,
 }
 

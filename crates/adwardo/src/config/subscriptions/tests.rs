@@ -26,7 +26,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
-            glinet: false,
+            platform: crate::vendors::Platform::Native,
             config: dir.path().join("Adwardo.yaml"),
             scratch: dir.path().join("scratch"),
             work: dir.path().to_owned(),
@@ -101,7 +101,7 @@ async fn glinet_requires_all_missing_filters_before_starting_and_preserves_stock
     );
     fs::write(&f.paths.config, &yaml).unwrap();
     assert!(check(&f.paths).is_err());
-    f.paths.glinet = true;
+    f.paths.platform = crate::vendors::Platform::GlInet;
     assert!(check(&f.paths).unwrap().lists.is_empty());
     assert!(!f.dir().exists());
 
@@ -153,7 +153,7 @@ async fn glinet_requires_all_missing_filters_before_starting_and_preserves_stock
 fn glinet_rejects_bad_or_unavailable_offline_sources() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths {
-        glinet: true,
+        platform: crate::vendors::Platform::GlInet,
         config: dir.path().join("config.yaml"),
         scratch: dir.path().join("scratch"),
         work: dir.path().to_owned(),
@@ -267,7 +267,7 @@ async fn failed_settings_publish_preserves_the_previous_offline_sources() {
     candidate.commit().await.unwrap();
     fs::write(&f.paths.config, format!("{raw}\n")).unwrap();
     assert_eq!(
-        crate::config::publish_edit(&f.paths.config, revision, &updated),
+        crate::config::publish_edit(&f.paths, revision, &updated),
         Err(crate::config::EditError::Conflict)
     );
     let restored = prepare(&f.paths, None).unwrap();

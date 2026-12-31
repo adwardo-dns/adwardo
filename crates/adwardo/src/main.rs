@@ -1,10 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod api;
+mod auth;
 mod config;
 mod control;
 mod history;
 mod manage;
-mod panel;
+mod vendors;
+
+use vendors::Platform;
 
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
@@ -60,7 +64,7 @@ fn start() -> Result<()> {
     let mut work = env::current_dir()?;
     let mut config = None;
     let mut scratch = None;
-    let mut glinet = false;
+    let mut platform = Platform::Native;
     let mut syslog = false;
     let mut check = false;
     let mut init = false;
@@ -76,7 +80,7 @@ fn start() -> Result<()> {
             Some("-c" | "--config") => config = Some(path()?),
             Some("-w" | "--work-dir") => work = path()?,
             Some("--scratch-dir") => scratch = Some(path()?),
-            Some("--glinet") => glinet = true,
+            Some("--glinet") => platform = Platform::GlInet,
             Some("--healthcheck") => return healthcheck(),
             // Only explicit local invocations may read or remove the first-run file.
             Some("--show-initial-password") if standalone => {
@@ -108,6 +112,7 @@ fn start() -> Result<()> {
             _ => return Err(format!("unknown argument {arg:?}\n{HELP}").into()),
         }
     }
+    let glinet = platform == Platform::GlInet;
     if syslog && !glinet {
         return Err("-l syslog requires --glinet under procd".into());
     }
@@ -123,28 +128,8 @@ fn start() -> Result<()> {
     if import.is_some() && config.is_some() {
         return Err("--import-config cannot be combined with --config".into());
     }
-    // The firmware work directory may be on flash. Keep the private snapshot
-    // under /tmp on OpenWrt and retain it until every worker has stopped.
-    let temporary = if glinet && scratch.is_none() {
-        Some(tempfile::Builder::new().prefix("adwardo-gl-").tempdir()?)
-    } else {
-        None
-    };
-    let automatic = !glinet && config.is_none();
-    let paths = Paths {
-        glinet,
-        config: config.unwrap_or_else(|| {
-            if glinet {
-                work.join("config.yaml")
-            } else {
-                work.join(config::FILE_NAME)
-            }
-        }),
-        scratch: scratch
-            .or_else(|| temporary.as_ref().map(|dir| dir.path().to_owned()))
-            .unwrap_or_else(|| work.join(".adwardo")),
-        work,
-    };
+    let automatic = platform == Platform::Native && config.is_none();
+    let (paths, _scratch_guard) = platform.paths(work, config, scratch)?;
     if init {
         return setup(&paths);
     }
@@ -342,7 +327,7 @@ async fn run(paths: Paths, mut initial: Prepared) -> Result<()> {
 
 // Use the same writer as SIGHUP and subscriptions. No DNS lock during I/O.
 async fn apply_access(
-    path: PathBuf,
+    paths: Paths,
     body: hyper::body::Bytes,
     current: &mut Arc<Prepared>,
     active: &Active,
@@ -352,10 +337,11 @@ async fn apply_access(
     use config::EditError;
     let current = Arc::get_mut(current).ok_or(EditError::Conflict)?;
     let expected = current.revision.ok_or(EditError::ReadOnly)?;
-    let Some(change) =
-        tokio::task::spawn_blocking(move || config::save_access(&path, expected, &body))
-            .await
-            .map_err(|_| EditError::Storage)??
+    let Some(change) = tokio::task::spawn_blocking(move || {
+        config::save_access(paths.platform, &paths.config, expected, &body)
+    })
+    .await
+    .map_err(|_| EditError::Storage)??
     else {
         return Ok(());
     };
@@ -416,7 +402,7 @@ async fn reloads(
             _ = tokio::time::sleep_until(last_refresh + current.interval.unwrap_or_default()), if current.interval.is_some() => false,
             Some(edit) = edits.recv() => {
                 if !edit.result.is_closed() {
-                    let refresh = matches!(edit.operation, control::Operation::Refresh { via_agh: false });
+                    let refresh = matches!(edit.operation, api::Operation::Refresh);
                     let result = manage::execute(edit.operation, edit.body, &paths, &mut current, &active, &control, &mut retired).await;
                     if refresh && result.is_ok() {
                         last_refresh = tokio::time::Instant::now();

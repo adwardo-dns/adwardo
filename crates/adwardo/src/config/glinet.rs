@@ -1,8 +1,7 @@
 //! GL.iNet passes AGH's existing YAML at every startup. Keep its original
 //! layout on disk and apply listener restrictions only in memory.
 mod edit;
-pub(super) use edit::Document;
-pub use edit::{edit, publish, settings};
+pub(super) use edit::{patch, settings};
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -11,11 +10,7 @@ use serde::Deserialize;
 
 use super::{Config, partial};
 use crate::Result;
-
-#[derive(Clone, Copy, PartialEq)]
-pub struct Panel {
-    pub days: u8,
-}
+use crate::vendors::{Platform, Web};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -173,6 +168,19 @@ fn localize(ip: IpAddr) -> IpAddr {
     }
 }
 
+pub(super) fn check_key(path: &str) -> Result<()> {
+    if path == "history" {
+        return Err("use adwardo.history for GL.iNet history settings".into());
+    }
+    Ok(())
+}
+
+pub(super) fn quoted_warning(path: &str) -> Option<&'static str> {
+    (path == "http.address").then_some(
+        "warning: GL.iNet Local Access may miss the web port when http.address is quoted. Use an unquoted address in the router YAML."
+    )
+}
+
 pub(super) fn consumes(path: &str) -> bool {
     if path == "adwardo" || path.starts_with("adwardo.") {
         return true;
@@ -287,9 +295,9 @@ fn decode(raw: &str, check: bool, warn: bool) -> Result<(Config, Adwardo)> {
         return Err("GL.iNet mode cannot replace active AGH TLS listeners or DHCP".into());
     }
     let projected = if check {
-        partial::project_for(raw, std::io::stderr().lock(), true)?
+        partial::project_for(raw, std::io::stderr().lock(), Platform::GlInet)?
     } else {
-        partial::project_for(raw, std::io::sink(), true)?
+        partial::project_for(raw, std::io::sink(), Platform::GlInet)?
     };
     let mut config = super::parse(projected.as_deref().unwrap_or(raw))?;
     let adwardo = std::mem::take(&mut extra.adwardo);
@@ -318,7 +326,7 @@ fn decode(raw: &str, check: bool, warn: bool) -> Result<(Config, Adwardo)> {
     }
     if let Some(http) = &mut config.http {
         http.address.set_ip(localize(http.address.ip()));
-        config.panel = Some(Panel { days });
+        config.web = Web::GlInet { days };
     }
     Ok((config, adwardo))
 }
@@ -333,7 +341,7 @@ mod tests {
     fn factory_projection_keeps_the_legacy_dns_and_panel_settings() {
         let cfg = parse(FACTORY, false).unwrap();
         assert_eq!(cfg.http.unwrap().address, "127.0.0.1:3000".parse().unwrap());
-        assert_eq!(cfg.panel.unwrap().days, 1);
+        assert_eq!(cfg.web, Web::GlInet { days: 1 });
         assert_eq!(
             cfg.dns.bind_hosts.unwrap(),
             [IpAddr::from(Ipv4Addr::LOCALHOST)]
@@ -356,10 +364,10 @@ mod tests {
         let cfg = parse(&changed, false).unwrap();
         assert_eq!(cfg.filtering.protection_enabled, Some(false));
         assert_eq!(cfg.filtering.filtering_enabled, Some(false));
-        assert_eq!(cfg.panel.unwrap().days, 0);
+        assert_eq!(cfg.web, Web::GlInet { days: 0 });
         assert_eq!(cfg.firmware_rules, ["|local.test|$dnsrewrite=192.0.2.1"]);
         let mut report = Vec::new();
-        partial::project_for(&changed, &mut report, true).unwrap();
+        partial::project_for(&changed, &mut report, Platform::GlInet).unwrap();
         let report = String::from_utf8(report).unwrap();
         assert!(report.contains("skipped dns.querylog_enabled"));
         assert!(!report.contains("rewrites") && !report.contains("statistics_interval"));
@@ -416,9 +424,9 @@ mod tests {
         );
         assert!(cfg.dns.bind_hosts.unwrap().iter().all(IpAddr::is_loopback));
         assert_eq!(cfg.http.unwrap().address, "127.0.0.1:3000".parse().unwrap());
-        assert_eq!(cfg.panel.unwrap().days, 1);
+        assert_eq!(cfg.web, Web::GlInet { days: 1 });
         let mut report = Vec::new();
-        partial::project_for(&raw, &mut report, true).unwrap();
+        partial::project_for(&raw, &mut report, Platform::GlInet).unwrap();
         let log = String::from_utf8(report).unwrap();
         assert!(log.contains("skipped querylog.enabled"));
         assert!(!log.contains("rewrites") && !log.contains("statistics"));
@@ -449,9 +457,9 @@ mod tests {
                 false,
             )
             .unwrap();
-            assert_eq!(config.panel.unwrap().days, days);
+            assert_eq!(config.web, Web::GlInet { days });
         }
         let no_stats = parse(&format!("{BASE}statistics: {{enabled: false}}\n"), false).unwrap();
-        assert_eq!(no_stats.panel.unwrap().days, 0);
+        assert_eq!(no_stats.web, Web::GlInet { days: 0 });
     }
 }

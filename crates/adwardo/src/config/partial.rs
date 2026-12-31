@@ -6,7 +6,7 @@ use std::io::Write;
 use granit_parser::{Event, Parser, ScalarStyle, StrInput};
 use serde::de::{DeserializeOwned, Deserializer, Error, Visitor};
 
-use super::{Client, Clients, Config, Dns, Filtering, Http, List, MAX_CONFIG, User};
+use super::{Client, Clients, Config, Dns, Filtering, Http, List, MAX_CONFIG, Platform, User};
 use crate::Result;
 
 type Fields = &'static [&'static str];
@@ -65,7 +65,7 @@ struct Import<'a, W> {
     output: String,
     path: String,
     skipped: usize,
-    glinet: bool,
+    platform: Platform,
     projected: bool,
 }
 
@@ -73,12 +73,16 @@ const INVALID: &str =
     "partial import requires one YAML document with simple keys and no anchors or tags";
 
 pub(super) fn project(raw: &str, report: impl Write) -> Result<Option<String>> {
-    project_for(raw, report, false)
+    project_for(raw, report, Platform::Native)
 }
 
-pub(super) fn project_for(raw: &str, report: impl Write, glinet: bool) -> Result<Option<String>> {
+pub(super) fn project_for(
+    raw: &str,
+    report: impl Write,
+    platform: Platform,
+) -> Result<Option<String>> {
     let mut import = Import {
-        glinet,
+        platform,
         projected: false,
         parser: Parser::new_from_str(raw),
         report,
@@ -127,7 +131,7 @@ impl<'a, W: Write> Import<'a, W> {
 
     fn skip(&mut self) -> Result<()> {
         self.projected = true;
-        if self.glinet && super::glinet::consumes(&self.path) {
+        if self.platform.consumes(&self.path) {
             return Ok(());
         }
         writeln!(self.report, "skipped {}", self.path)?;
@@ -159,9 +163,7 @@ impl<'a, W: Write> Import<'a, W> {
             if !seen.insert(key.clone()) {
                 return Err(format!("duplicate setting {}", self.path).into());
             }
-            if self.glinet && self.path == "history" {
-                return Err("use adwardo.history for GL.iNet history settings".into());
-            }
+            self.platform.check_key(&self.path)?;
             let keep = fields.is_some_and(|f| f.contains(&key.as_ref()));
             if keep {
                 self.line(depth);
@@ -223,14 +225,10 @@ impl<'a, W: Write> Import<'a, W> {
                 }
             }
             Event::Scalar { value, style, .. } => {
-                if self.glinet
-                    && self.path == "http.address"
-                    && (style.is_single_quoted() || style.is_double_quoted())
+                if (style.is_single_quoted() || style.is_double_quoted())
+                    && let Some(message) = self.platform.quoted_warning(&self.path)
                 {
-                    writeln!(
-                        self.report,
-                        "warning: GL.iNet Local Access may miss the web port when http.address is quoted. Use an unquoted address in the router YAML."
-                    )?;
+                    writeln!(self.report, "{message}")?;
                 }
                 if fields.is_some() {
                     self.output.push(' ');

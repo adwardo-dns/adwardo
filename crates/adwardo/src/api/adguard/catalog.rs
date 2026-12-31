@@ -2,8 +2,11 @@
 //! to native edits here. The normal single writer validates and publishes them.
 use std::collections::BTreeMap;
 
-use super::{EditError, List, persistence, token, visible_name};
-use crate::config::Prepared;
+use crate::config::{
+    EditError, List, Prepared,
+    editor::{token, visible_name},
+    revision,
+};
 use crate::history::Settings;
 use EditError::{Conflict, Invalid};
 use hyper::body::Bytes;
@@ -13,7 +16,7 @@ use serde_json::{Value, json};
 const ALIAS: &str = "https://filters.invalid/";
 
 fn alias(url: &str) -> String {
-    format!("{ALIAS}{}", token(persistence::revision(url)))
+    format!("{ALIAS}{}", token(revision(url)))
 }
 
 #[derive(Default)]
@@ -36,12 +39,7 @@ struct Entry {
 }
 
 impl Catalog {
-    pub(in crate::config) fn new(
-        hours: u32,
-        history: Settings,
-        blocks: &[List],
-        allows: &[List],
-    ) -> Self {
+    pub(crate) fn new(hours: u32, history: Settings, blocks: &[List], allows: &[List]) -> Self {
         let lists = blocks
             .iter()
             .chain(allows)
@@ -61,7 +59,7 @@ impl Catalog {
         }
     }
 
-    pub(crate) fn query_log(&self) -> Value {
+    pub(super) fn query_log(&self) -> Value {
         json!({
             "enabled": self.history.queries != 0,
             "interval": self.history.max_age_seconds * 1000,
@@ -69,7 +67,7 @@ impl Catalog {
         })
     }
 
-    pub(crate) fn status(&self, live: &Prepared) -> Result<Bytes, EditError> {
+    pub(super) fn status(&self, live: &Prepared) -> Result<Bytes, EditError> {
         #[derive(Serialize)]
         struct ListStatus<'a> {
             #[serde(flatten)]
@@ -137,14 +135,14 @@ impl Catalog {
         Ok(index)
     }
 
-    pub(crate) fn patch(
+    pub(super) fn patch(
         &self,
-        action: Action,
+        action: Patch,
         body: &[u8],
         revision: String,
     ) -> Result<Bytes, EditError> {
         let mut patch = match action {
-            Action::Protection => {
+            Patch::Protection => {
                 let Protection { enabled, duration } = parse(body)?;
                 // Never turn a requested timed pause into an indefinite one.
                 if duration != 0 {
@@ -152,14 +150,14 @@ impl Catalog {
                 }
                 json!({"protection_enabled": enabled})
             }
-            Action::Filtering => {
+            Patch::Filtering => {
                 let Filtering { enabled, interval } = parse(body)?;
                 if interval != self.hours {
                     return Err(Invalid);
                 }
                 json!({"filtering_enabled": enabled})
             }
-            Action::QueryLog => {
+            Patch::QueryLog => {
                 let log: QueryLog = parse(body)?;
                 if log.interval != self.history.max_age_seconds * 1000
                     || log.anonymize_client_ip
@@ -175,7 +173,7 @@ impl Catalog {
                 };
                 json!({"history": {"queries": queries}})
             }
-            Action::Add => {
+            Patch::Add => {
                 let Add {
                     name,
                     url,
@@ -186,11 +184,11 @@ impl Catalog {
                 }
                 json!({"source":{"action":"add","name":name,"url":url,"allowlist":whitelist}})
             }
-            Action::Remove => {
+            Patch::Remove => {
                 let Remove { url, whitelist } = parse(body)?;
                 json!({"source":{"action":"remove","index":self.index(&url, whitelist)?}})
             }
-            Action::Update => {
+            Patch::Update => {
                 let Update {
                     url,
                     whitelist,
@@ -206,15 +204,13 @@ impl Catalog {
                 }
                 json!({"source": source})
             }
-            Action::Status => return Err(Invalid),
         };
         patch["revision"] = revision.into();
         Ok(patch.to_string().into())
     }
 }
 
-pub(crate) enum Action {
-    Status,
+pub(crate) enum Patch {
     Protection,
     Filtering,
     QueryLog,
@@ -223,7 +219,7 @@ pub(crate) enum Action {
     Remove,
 }
 
-pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, EditError> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, EditError> {
     if body.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'{') {
         return Err(Invalid);
     }

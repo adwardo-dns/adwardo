@@ -6,8 +6,8 @@ use hyper::body::Bytes;
 use ring::digest::Digest;
 use serde::{Deserialize, Serialize};
 
-use super::{Changes, EditError, Field, Invalid, current, lines, token, visible};
-use crate::config::{Client, Clients, glinet};
+use super::{ClientChange, EditError, Field, Invalid, Rows, current, lines, token, visible};
+use crate::config::{Client, Clients};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -98,8 +98,7 @@ impl Edit {
     pub(super) fn apply(
         self,
         clients: &mut Vec<Client>,
-        changes: &mut Changes,
-        mut router: Option<&mut glinet::Document>,
+        rows: &mut dyn Rows,
     ) -> Result<(), EditError> {
         match self {
             Self::Remove { index } => {
@@ -107,9 +106,7 @@ impl Edit {
                     return Err(Invalid);
                 }
                 clients.remove(index);
-                if let Some(doc) = &mut router {
-                    doc.remove("persistent", index)?;
-                }
+                rows.client(clients, ClientChange::Removed(index))
             }
             Self::Save {
                 index,
@@ -156,21 +153,13 @@ impl Edit {
                     if clients[i] == next {
                         return Ok(());
                     }
-                    if let Some(doc) = &mut router {
-                        doc.update_client(i, &clients[i], &next)?;
-                    }
-                    clients[i] = next;
+                    let old = std::mem::replace(&mut clients[i], next);
+                    rows.client(clients, ClientChange::Updated(i, &old))
                 } else {
-                    if let Some(doc) = &mut router {
-                        doc.add("persistent", &next)?;
-                    }
                     clients.push(next);
+                    rows.client(clients, ClientChange::Added)
                 }
             }
         }
-        if router.is_none() {
-            changes.record("persistent", clients)?;
-        }
-        Ok(())
     }
 }
