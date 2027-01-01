@@ -5,12 +5,14 @@ use std::io::{self, Read, Seek, Write};
 use std::net::IpAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use adwardo_filter::{Engine, ListKind};
 use ring::digest::{self, Context, SHA256};
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile, TempPath};
 
+use super::ListTimes;
 use super::storage::Plan;
 use crate::Result;
 
@@ -32,6 +34,7 @@ pub(super) fn parse_flag<'de, D: serde::Deserializer<'de>>(
 pub(super) enum Mode {
     Check,
     Startup,
+    StartupRefresh,
     Edit,
     Refresh(Option<ListKind>),
 }
@@ -117,6 +120,11 @@ struct Entry {
 }
 
 type Manifest = BTreeMap<u64, Entry>;
+
+fn millis(time: SystemTime) -> Option<u64> {
+    let elapsed = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    elapsed.as_millis().try_into().ok()
+}
 
 fn managed(name: &str, prefix: &str) -> bool {
     name.strip_prefix(prefix)
@@ -212,6 +220,7 @@ impl Batch {
         mode: Mode,
         engine: &Engine,
         plan: &mut Plan,
+        list_times: &mut BTreeMap<u64, ListTimes>,
     ) -> Result<Option<Self>> {
         let dir = engine.scratch_dir().join("subscriptions");
         if sources.is_empty() && (matches!(mode, Mode::Check | Mode::Edit) || !dir.try_exists()?) {
@@ -249,8 +258,13 @@ impl Batch {
         let mut agent = None;
         for source in sources {
             let id = source.id;
-            // Keep the other list type on its current generation and offline cache.
-            if !mode.includes(source.kind) {
+            // Preserve unselected lists and those already fetched during this boot.
+            if !mode.includes(source.kind)
+                || (mode == Mode::StartupRefresh
+                    && list_times
+                        .get(&id)
+                        .is_some_and(|times| times.last_checked_ms.is_some()))
+            {
                 if let Some(entry) = current.get(&id) {
                     batch.next.insert(id, entry.clone());
                 }
@@ -265,16 +279,17 @@ impl Batch {
                 .transpose()
                 .map_err(|e| format!("filter {id} ({e})"))?;
             let (entry, file, staged) = match cached {
-                Some((entry, file)) if !matches!(mode, Mode::Refresh(_)) => {
+                Some((entry, file)) if !matches!(mode, Mode::Refresh(_) | Mode::StartupRefresh) => {
                     (entry.clone(), file, None)
                 }
                 None if mode == Mode::Check => {
+                    list_times.remove(&id);
                     pending(engine, id)?;
                     continue;
                 }
                 cached => {
                     let agent = agent.get_or_insert_with(download::agent);
-                    download::fetch(
+                    let result = download::fetch(
                         agent,
                         source,
                         url_hash,
@@ -282,9 +297,16 @@ impl Batch {
                         &batch.dir,
                         plan.download_limit(engine)?,
                     )
-                    .map_err(|e| format!("filter {id} ({e})"))?
+                    .map_err(|e| format!("filter {id} ({e})"))?;
+                    list_times.entry(id).or_default().last_checked_ms = millis(SystemTime::now());
+                    result
                 }
             };
+            list_times.entry(id).or_default().last_updated_ms = file
+                .metadata()
+                .and_then(|stat| stat.modified())
+                .ok()
+                .and_then(millis);
             plan.add_stored(engine, id, source.kind, file, staged.is_some())
                 .map_err(|e| format!("filter {id} ({e})"))?;
             batch.next.insert(id, entry);

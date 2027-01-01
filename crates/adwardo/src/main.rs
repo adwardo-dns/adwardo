@@ -382,6 +382,7 @@ async fn reloads(
     mut edits: mpsc::Receiver<control::Edit>,
 ) {
     let mut retired = Weak::<Resolver>::new();
+    let mut startup_refresh = initial.startup_refresh;
     let mut current = Arc::new(initial);
     let mut last_refresh = tokio::time::Instant::now();
     let mut expire = tokio::time::interval(Duration::from_secs(30));
@@ -391,41 +392,46 @@ async fn reloads(
         while retired.strong_count() > 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let manual = tokio::select! {
-            _ = expire.tick(), if current.policy.history.is_some() => {
-                if let Some(history) = &current.policy.history {
-                    history.expire();
-                }
-                continue;
-            }
-            event = signal.recv() => if event.is_some() { true } else { return },
-            _ = tokio::time::sleep_until(last_refresh + current.interval.unwrap_or_default()), if current.interval.is_some() => false,
-            Some(edit) = edits.recv() => {
-                if !edit.result.is_closed() {
-                    let refresh = matches!(edit.operation, api::Operation::Refresh);
-                    let result = manage::execute(edit.operation, edit.body, &paths, &mut current, &active, &control, &mut retired).await;
-                    if refresh && result.is_ok() {
-                        last_refresh = tokio::time::Instant::now();
+        // Serve verified cached lists while the first check runs, even if it fails.
+        let startup = std::mem::take(&mut startup_refresh);
+        let manual = !startup
+            && tokio::select! {
+                _ = expire.tick(), if current.policy.history.is_some() => {
+                    if let Some(history) = &current.policy.history {
+                        history.expire();
                     }
-                    let _ = edit.result.send(result);
+                    continue;
                 }
-                continue;
-            }
-        };
+                event = signal.recv() => if event.is_some() { true } else { return },
+                _ = tokio::time::sleep_until(last_refresh + current.interval.unwrap_or_default()), if current.interval.is_some() => false,
+                Some(edit) = edits.recv() => {
+                    if !edit.result.is_closed() {
+                        let refresh = matches!(edit.operation, api::Operation::Refresh);
+                        let result = manage::execute(edit.operation, edit.body, &paths, &mut current, &active, &control, &mut retired).await;
+                        if refresh && result.is_ok() {
+                            last_refresh = tokio::time::Instant::now();
+                        }
+                        let _ = edit.result.send(result);
+                    }
+                    continue;
+                }
+            };
         let paths = paths.clone();
         let previous = current.clone();
         let reload = async {
-            let Some(mut next) = tokio::task::spawn_blocking(move || {
+            let mut next = tokio::task::spawn_blocking(move || {
                 if manual {
-                    config::prepare(&paths, Some(&previous)).map(Some)
+                    config::prepare(&paths, Some(&previous))
                 } else {
-                    previous.refresh()
+                    previous.refresh(startup)
                 }
             })
-            .await??
-            else {
+            .await??;
+            if Arc::ptr_eq(&current.engine, &next.engine) {
+                // Only the in-memory check times changed. Keep the warm DNS cache.
+                current = Arc::new(next);
                 return Ok(false);
-            };
+            }
             let resolver = build_resolver(&next, &control.stats).await?;
             next.commit().await?;
             publish(&active, &control, &mut retired, resolver, &next);

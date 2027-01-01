@@ -135,9 +135,24 @@ finish
 start
 wait_for ready
 query sentinel.test
+wait_for 'reload failed'
 test "$(ls -1 "$cache" | wc -l)" -eq 2
 test "$(measure write_bytes io)" -eq 0
 echo "ok  offline recovery after SIGKILL removed the orphan, restart_bytes=0"
+
+kill -TERM "$pid"
+wait "$pid"
+trap - EXIT
+listen
+start
+wait_for ready
+query sentinel.test
+printf 'HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n' >&3
+finish
+wait_for 'subscriptions unchanged'
+grep -qi 'if-none-match: "test"' /dev/shm/request
+test "$(measure write_bytes io)" -eq 0
+echo "ok  DNS available during startup check, startup_304_bytes=0"
 
 reload
 headers "$next"

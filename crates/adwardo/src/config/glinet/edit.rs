@@ -133,7 +133,12 @@ pub(in crate::config) fn patch(
     let count = doc.subscriptions.len();
     let changes = editor::apply(&mut config, expected, body, &mut doc)?;
     let mut adwardo = Changes::default();
-    for (name, fields) in changes {
+    for (name, mut fields) in changes {
+        if name == "filtering"
+            && let Some(value) = fields.0.remove("refresh_on_startup")
+        {
+            adwardo.0.insert("refresh_on_startup", value);
+        }
         match name {
             "history" if !fields.0.is_empty() => adwardo.record("history", &config.history)?,
             "filtering" if config._schema == Some(14) => doc.patch("dns", fields)?,

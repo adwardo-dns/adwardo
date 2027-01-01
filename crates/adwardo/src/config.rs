@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -264,6 +264,8 @@ struct Filtering {
     protection_enabled: Option<bool>,
     filtering_enabled: Option<bool>,
     filters_update_interval: Option<u32>,
+    #[serde(default, deserialize_with = "subscriptions::parse_flag")]
+    refresh_on_startup: Option<bool>,
     blocking_mode: Option<String>,
     blocked_response_ttl: Option<u32>,
 }
@@ -342,6 +344,12 @@ impl Policy {
     }
 }
 
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(crate) struct ListTimes {
+    last_updated_ms: Option<u64>,
+    last_checked_ms: Option<u64>,
+}
+
 pub struct Prepared {
     pub revision: Option<ring::digest::Digest>,
     pub policy: Policy,
@@ -349,6 +357,8 @@ pub struct Prepared {
     pub settings: Settings,
     pub engine: Arc<Engine>,
     pub interval: Option<Duration>,
+    pub startup_refresh: bool,
+    pub list_times: BTreeMap<u64, ListTimes>,
     subscriptions: Arc<[Source]>,
     batch: Option<Batch>,
 }
@@ -356,23 +366,39 @@ pub struct Prepared {
 impl Prepared {
     // Scheduled updates use only the last accepted configuration, even if a
     // partially edited YAML file or a rejected SIGHUP is now on disk.
-    pub fn refresh(&self) -> Result<Option<Self>> {
+    pub fn refresh(&self, startup: bool) -> Result<Self> {
         let engine = self.engine.fork()?;
         let mut plan = Plan::default();
-        let batch = Batch::prepare(&self.subscriptions, Mode::Refresh(None), &engine, &mut plan)?;
-        if plan.is_empty() && batch.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(Self {
+        let mode = if startup {
+            Mode::StartupRefresh
+        } else {
+            Mode::Refresh(None)
+        };
+        let mut list_times = self.list_times.clone();
+        let batch = Batch::prepare(
+            &self.subscriptions,
+            mode,
+            &engine,
+            &mut plan,
+            &mut list_times,
+        )?;
+        let engine = if plan.is_empty() && batch.is_none() {
+            self.engine.clone()
+        } else {
+            Arc::new(plan.install(engine)?)
+        };
+        Ok(Self {
             revision: self.revision,
             bind: self.bind.clone(),
             policy: self.policy.clone(),
-            engine: Arc::new(plan.install(engine)?),
+            engine,
             settings: self.settings.clone(),
             interval: self.interval,
+            startup_refresh: false,
+            list_times,
             subscriptions: self.subscriptions.clone(),
             batch,
-        }))
+        })
     }
 
     pub async fn commit(&mut self) -> Result<()> {
@@ -623,6 +649,7 @@ fn load(
     };
     let mut keep = BTreeSet::new();
     let mut subscriptions = Vec::new();
+    let mut list_times = BTreeMap::new();
     let mut plan = Plan::new(checks);
     // Explicit rewrites stay active during a protection pause.
     if settings.clients.any_enabled() {
@@ -649,6 +676,9 @@ fn load(
                     .subscribe
                     .unwrap_or_else(|| remote && paths.platform.subscribe_if_missing(&path));
                 if subscribe {
+                    if let Some(times) = previous.and_then(|live| live.list_times.get(&list.id)) {
+                        list_times.insert(list.id, *times);
+                    }
                     subscriptions.push(
                         Source::new(list.id, kind, list.url, list.sha256)
                             .map_err(|e| format!("filter {} ({e})", list.id))?,
@@ -678,7 +708,13 @@ fn load(
     let interval = (protection && hours > 0 && !subscriptions.is_empty())
         .then(|| Duration::from_secs(u64::from(hours) * 3600));
     let mode = if protection { mode } else { Mode::Check };
-    let batch = Batch::prepare(&subscriptions, mode, &engine, &mut plan)?;
+    let batch = Batch::prepare(&subscriptions, mode, &engine, &mut plan, &mut list_times)?;
+    let startup_refresh = mode == Mode::Startup
+        && interval.is_some()
+        && filtering.refresh_on_startup.unwrap_or(true)
+        && list_times
+            .values()
+            .any(|times| times.last_checked_ms.is_none());
     let engine = plan.install(engine)?;
     for list in engine.stats()? {
         if !keep.contains(&list.id) {
@@ -692,6 +728,8 @@ fn load(
         policy,
         bind: Arc::new(bind),
         interval,
+        startup_refresh,
+        list_times,
         subscriptions: subscriptions.into(),
         batch,
         engine: Arc::new(engine),

@@ -133,6 +133,8 @@ struct ActiveList {
     accepted: u64,
     invalid: u64,
     unsupported: u64,
+    #[serde(flatten)]
+    times: Option<config::ListTimes>,
 }
 
 #[derive(Serialize)]
@@ -158,6 +160,7 @@ pub(super) fn filters(live: &Prepared) -> Result<Bytes> {
             accepted: list.counts.accepted,
             invalid: list.counts.invalid,
             unsupported: list.counts.unsupported,
+            times: live.list_times.get(&list.id).copied(),
         })
         .collect();
     serde_json::to_vec(&Filters { lists })

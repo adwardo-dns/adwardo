@@ -29,6 +29,8 @@ struct Extra {
 #[serde(default, deny_unknown_fields)]
 struct Adwardo {
     history: crate::history::Settings,
+    #[serde(deserialize_with = "super::subscriptions::parse_flag")]
+    refresh_on_startup: Option<bool>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -43,6 +45,7 @@ struct Subscription {
 impl Adwardo {
     fn apply(&self, config: &mut Config) -> Result<()> {
         config.history = self.history;
+        config.filtering.refresh_on_startup = self.refresh_on_startup;
         if self.subscriptions.is_empty() {
             return Ok(());
         }
@@ -172,6 +175,9 @@ pub(super) fn check_key(path: &str) -> Result<()> {
     if path == "history" {
         return Err("use adwardo.history for GL.iNet history settings".into());
     }
+    if path == "filtering.refresh_on_startup" {
+        return Err("use adwardo.refresh_on_startup for GL.iNet".into());
+    }
     Ok(())
 }
 
@@ -269,6 +275,7 @@ fn factory(config: &mut Config, extra: Extra) -> Result<(u8, Vec<Rewrite>)> {
         protection_enabled: old.protection_enabled,
         filtering_enabled: old.filtering_enabled,
         filters_update_interval: old.filters_update_interval,
+        refresh_on_startup: None,
         blocking_mode: old.blocking_mode,
         blocked_response_ttl: old.blocked_response_ttl,
     };
@@ -301,12 +308,12 @@ fn decode(raw: &str, check: bool, warn: bool) -> Result<(Config, Adwardo)> {
     };
     let mut config = super::parse(projected.as_deref().unwrap_or(raw))?;
     let adwardo = std::mem::take(&mut extra.adwardo);
-    adwardo.apply(&mut config)?;
     let (days, rewrites) = match config._schema {
         Some(35) => current(extra)?,
         Some(14) => factory(&mut config, extra)?,
         _ => return Err("--glinet requires schema 14 or 35".into()),
     };
+    adwardo.apply(&mut config)?;
     if projected.is_some() && warn {
         eprintln!(
             "GL.iNet compatibility reads a subset of AGH settings. Use --check-config for details."

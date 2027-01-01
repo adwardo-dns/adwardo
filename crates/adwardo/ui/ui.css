@@ -169,6 +169,7 @@ output { display: block; margin-top: 16px; font-weight: 600 }
   #sources td[data-label="Rules"]::after { content: " rules" }
   #sources td[data-label="Rule"]::after { content: " rule" }
   #sources td[data-label="Skipped"]::after { content: " skipped" }
+  #sources td[data-label^="Last"]::before { content: attr(data-label) " · " }
   #sources td:last-child, #client-list td:last-child { margin-left: auto }
   #client-list td[data-label="Addresses"] { flex: 1 1 100%; order: 0; font-weight: 400 }
   #client-list td[data-label="DNS"]::before { content: "DNS · " }

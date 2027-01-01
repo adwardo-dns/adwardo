@@ -62,6 +62,7 @@ async fn explicit_saves_round_trip_on_both_layouts() {
         let rev = original.revision.unwrap();
         let output: Value = serde_json::from_slice(&settings(&paths, rev, false).unwrap()).unwrap();
         assert_eq!(output["cache_size"], 0);
+        assert_eq!(output["refresh_on_startup"], true);
         assert_eq!(output["user_rules"], json!([]));
         assert!(!output.to_string().contains("hidden"));
         assert!(
@@ -72,10 +73,14 @@ async fn explicit_saves_round_trip_on_both_layouts() {
         assert_eq!(fs::read_to_string(path).unwrap(), text);
         let patch = json!({
             "cache_size":4096, "blocked_response_ttl":31, "user_rules":["||example.org^"],
-            "history":{"queries":8}
+            "history":{"queries":8}, "refresh_on_startup":false
         });
         let (mut candidate, raw) = change(&paths, &original, patch).unwrap().unwrap();
         assert!(raw.contains("adwardo:"));
+        assert_eq!(
+            decode(&raw, false, false).unwrap().1.refresh_on_startup,
+            Some(false)
+        );
         if text == CURRENT {
             assert!(raw.contains("  address: 0.0.0.0:3000\n  vendor: unchanged"));
             assert!(raw.contains("  bind_hosts: [0.0.0.0]\n  port: 3053\n"));

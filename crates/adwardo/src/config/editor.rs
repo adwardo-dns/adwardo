@@ -88,6 +88,8 @@ struct Output<'a> {
     revision: String,
     protection_enabled: bool,
     filtering_enabled: bool,
+    refresh_on_startup: bool,
+    filters_update_interval: u32,
     blocking_mode: &'a str,
     blocked_response_ttl: u32,
     history: crate::history::Settings,
@@ -144,6 +146,8 @@ pub(super) fn output(config: Config, revision: Digest) -> Result<Bytes, EditErro
         revision: token(revision),
         protection_enabled: filtering.protection_enabled.unwrap_or(true),
         filtering_enabled: filtering.filtering_enabled.unwrap_or(true),
+        refresh_on_startup: filtering.refresh_on_startup.unwrap_or(true),
+        filters_update_interval: filtering.filters_update_interval.unwrap_or(24),
         blocking_mode: filtering.blocking_mode.as_deref().unwrap_or("default"),
         blocked_response_ttl: filtering.blocked_response_ttl.unwrap_or(10),
         history: config.history,
@@ -190,6 +194,7 @@ struct Input {
     client: Field<profiles::Edit>,
     protection_enabled: Field<bool>,
     filtering_enabled: Field<bool>,
+    refresh_on_startup: Field<bool>,
     blocking_mode: Field<String>,
     blocked_response_ttl: Field<u32>,
     #[serde(deserialize_with = "history")]
@@ -537,6 +542,12 @@ pub(super) fn apply(
         input.filtering_enabled,
     )?;
     filtering.option(
+        "refresh_on_startup",
+        &mut f.refresh_on_startup,
+        true,
+        input.refresh_on_startup,
+    )?;
+    filtering.option(
         "blocking_mode",
         &mut f.blocking_mode,
         "default".into(),
@@ -632,6 +643,7 @@ user_rules: ["! comment", "||deny.test^"]
             json!({
                 "revision": token(revision(raw)),
                 "protection_enabled": true, "filtering_enabled": true, "blocking_mode": "default",
+                "refresh_on_startup":true, "filters_update_interval":24,
                 "blocked_response_ttl": 10, "history": {"queries":0, "max_age_seconds":3600, "statistics":false},
                 "upstream_dns":null, "fallback_dns":["https://backup.test/dns-query"],
                 "bootstrap_dns":["192.0.2.1"], "enable_dnssec":false, "aaaa_disabled":false,

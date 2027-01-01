@@ -10,6 +10,7 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -112,6 +113,8 @@ def list_server():
         def do_GET(self):
             self.server.hits.append(self.path)
             data = self.server.rules.get(self.path)
+            if callable(data):
+                data = data()
             self.send_response(200 if data else 503)
             self.send_header("Content-Length", str(len(data or b"")))
             self.end_headers()
@@ -128,6 +131,47 @@ def list_server():
         finally:
             publisher.shutdown()
             worker.join()
+
+
+def startup_refresh(binary):
+    args = SimpleNamespace(bench=False, reference=False, binary=binary)
+    started, release = threading.Event(), threading.Event()
+
+    def delayed():
+        started.set()
+        check(release.wait(10), "DNS startup waited for the publisher")
+        return b"||updated.test^\n"
+
+    def configure_list(server):
+        server.config["filters"][0].update(url=f"http://{HOST}:{publisher.server_port}/list", subscribe=True)
+        if cache:
+            shutil.copytree(cache, server.path.parent / ".adwardo/subscriptions")
+
+    def blocked(server, name):
+        query = request(name, 108)
+        for tcp in (False, True):
+            verify(server.exchange(query, tcp), query, (), NXDOMAIN)
+
+    with list_server() as publisher:
+        cache = None
+        publisher.rules["/list"] = b"||cached.test^\n"
+        with running(args, configure=configure_list) as seed:
+            cache = seed.path.parent / ".adwardo/subscriptions"
+            publisher.rules["/list"] = delayed
+            with running(args, configure=configure_list) as server:
+                try:
+                    check(started.wait(5), "missing startup check")
+                    blocked(server, "cached.test")
+                finally:
+                    release.set()
+                server.wait("reloaded")
+                blocked(server, "updated.test")
+            publisher.rules["/list"] = None
+            with running(args, configure=configure_list) as server:
+                server.wait("reload failed")
+                blocked(server, "cached.test")
+            check(publisher.hits == ["/list"] * 3, "unexpected startup downloads")
+    print("PASS cached UDP and TCP during startup refresh, changed rules and offline recovery")
 
 
 def sources(api, save, dns, server):
@@ -156,6 +200,21 @@ def sources(api, save, dns, server):
               "settings exposed a source URL or pin")
         cache = server.path.parent / ".adwardo" / "subscriptions"
         files = {f.name: f.stat().st_ino for f in cache.iterdir()}
+
+        def subscription():
+            return next(row for row in api("filters")["lists"] if row["id"] == 3)
+
+        installed = subscription()
+        entry = json.loads((cache / "current.json").read_bytes())["3"]
+        check(installed["last_updated_ms"] == (cache / entry["file"]).stat().st_mtime_ns // 1_000_000,
+              "wrong local update time")
+        check(installed["last_checked_ms"] is not None, "missing initial check time")
+        check(loaded["refresh_on_startup"] and loaded["filters_update_interval"] == 24,
+              "wrong subscription defaults")
+        save(400, refresh_on_startup=None)
+        save(refresh_on_startup=False)
+        check(not api("settings")["refresh_on_startup"] and subscription() == installed,
+              "startup preference did not persist or changed list metadata")
         save(source=dict(action="update", index=3, enabled=False))
         dns("subscribed.test", None, NXDOMAIN)
         stamp = server.path.stat()
@@ -165,6 +224,14 @@ def sources(api, save, dns, server):
         dns("subscribed.test")
         check(files == {f.name: f.stat().st_ino for f in cache.iterdir()}, "rewrote cached files")
         check(publisher.hits == ["/private-source", "/allow"], "unexpected subscription download")
+        api("filters/refresh", "POST", {})
+        checked = subscription()
+        check(checked["last_checked_ms"] > installed["last_checked_ms"]
+              and checked["last_updated_ms"] == installed["last_updated_ms"], "unchanged check times")
+        publisher.rules["/private-source"] = None
+        api("filters/refresh", "POST", {}, 500)
+        check(subscription() == checked, "failed refresh changed active list metadata")
+        check(files == {f.name: f.stat().st_ino for f in cache.iterdir()}, "replaced unchanged files")
         save(source=dict(action="remove", index=3))
         dns("subscribed.test", None, NXDOMAIN)
         check(pin in server.path.read_text(), "lost the hidden subscription pin")
@@ -401,6 +468,7 @@ if __name__ == "__main__":
     parser.add_argument("--slow", action="store_true", help="also delay a subscribed list for nine seconds")
     args = parser.parse_args()
     setup(args.binary)
+    startup_refresh(args.binary)
     run(args.binary)
     if args.slow:
         slow_refresh(args.binary)

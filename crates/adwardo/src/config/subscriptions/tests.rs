@@ -216,6 +216,9 @@ async fn offline_check_restart_and_no_writes_on_unchanged_200_and_304() {
     let request = f.reply(vec![ok("ads.test\n")]);
     let mut live = prepare(&f.paths, None).unwrap();
     assert_eq!(live.interval.unwrap().as_secs(), 86400);
+    assert!(!live.startup_refresh);
+    assert!(live.list_times[&1].last_checked_ms.is_some());
+    let updated = live.list_times[&1].last_updated_ms.unwrap();
     assert!(!request.join().unwrap()[0].contains("if-none-match"));
     assert!(!f.dir().join(CURRENT).exists());
     live.commit().await.unwrap();
@@ -224,8 +227,14 @@ async fn offline_check_restart_and_no_writes_on_unchanged_200_and_304() {
     let meta = fs::read_to_string(f.dir().join(CURRENT)).unwrap();
     assert!(!meta.contains("private-token"));
     for response in ["304 Not Modified\r\n\r\n".to_owned(), ok("ads.test\n")] {
+        let cached = prepare(&f.paths, None).unwrap();
+        assert!(cached.startup_refresh);
+        assert_eq!(cached.list_times[&1].last_checked_ms, None);
         let request = f.reply(vec![response]);
-        assert!(live.refresh().unwrap().is_none());
+        let checked = cached.refresh(true).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&cached.engine, &checked.engine));
+        assert_eq!(checked.list_times[&1].last_updated_ms, Some(updated));
+        assert!(checked.list_times[&1].last_checked_ms.is_some());
         let headers = request.join().unwrap().remove(0);
         assert!(headers.contains("if-none-match: \"abc\""));
         assert!(headers.contains("if-modified-since: sun, 06 nov 1994 08:49:37 gmt"));
@@ -237,6 +246,48 @@ async fn offline_check_restart_and_no_writes_on_unchanged_200_and_304() {
     assert!(matches!(
         lookup(&restarted.engine, "ads.test"),
         Decision::Block(_)
+    ));
+}
+
+#[tokio::test]
+async fn startup_rechecks_only_cached_subscriptions_and_respects_refresh_settings() {
+    let f = Fixture::new();
+    f.configure("filtering: {refresh_on_startup: false}\n");
+    let request = f.reply(vec![ok("old.test\n")]);
+    let mut live = prepare(&f.paths, None).unwrap();
+    request.join().unwrap();
+    live.commit().await.unwrap();
+    let cached = prepare(&f.paths, None).unwrap();
+    assert!(!cached.startup_refresh);
+    assert!(cached.interval.is_some());
+    for setting in ["filters_update_interval: 0", "protection_enabled: false"] {
+        f.configure(&format!("filtering: {{{setting}}}\n"));
+        let cached = prepare(&f.paths, None).unwrap();
+        assert!(!cached.startup_refresh);
+        assert!(cached.interval.is_none());
+    }
+
+    f.configure(
+        "whitelist_filters:\n  - {id: 2, enabled: true, subscribe: true, url: '$URL/allow'}\n",
+    );
+    let request = f.reply(vec![ok("allowed.test\n"), ok("new.test\n")]);
+    let mut mixed = prepare(&f.paths, None).unwrap();
+    mixed.commit().await.unwrap();
+    assert!(mixed.startup_refresh);
+    let mut next = mixed.refresh(true).unwrap();
+    next.commit().await.unwrap();
+    let requests = request.join().unwrap();
+    assert!(!requests[0].contains("if-none-match"));
+    assert!(requests[1].contains("if-none-match"));
+    assert_eq!(manifest(&f.dir()).unwrap().len(), 2);
+    assert_eq!(lookup(&next.engine, "old.test"), Decision::None);
+    assert!(matches!(
+        lookup(&next.engine, "new.test"),
+        Decision::Block(_)
+    ));
+    assert!(matches!(
+        lookup(&next.engine, "allowed.test"),
+        Decision::Allow(_)
     ));
 }
 
@@ -347,7 +398,7 @@ async fn multi_list_failure_keeps_both_old_files_and_reclaims_interrupted_writes
     // A scheduled update must not absorb uncommitted YAML edits.
     fs::write(&f.paths.config, "broken").unwrap();
     let requests = f.reply(vec![ok("new.test\n"), ok("new-allow.test\n")]);
-    let mut next = live.refresh().unwrap().unwrap();
+    let mut next = live.refresh(false).unwrap();
     requests.join().unwrap();
     next.commit().await.unwrap();
     assert_eq!(f.files().len(), 4);
@@ -381,7 +432,7 @@ async fn validates_download_pin_and_cached_integrity() {
     let files = f.files();
     let request = f.reply(vec![ok("changed.test\n")]);
     assert!(
-        live.refresh()
+        live.refresh(false)
             .err()
             .unwrap()
             .to_string()

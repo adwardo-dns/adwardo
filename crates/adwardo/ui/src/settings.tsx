@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { api, listKey, type Access, type Decision, type Page, type Settings } from "./api"
 import { readFields, text } from "./changes"
 import { Editor, type Edit } from "./editor"
@@ -92,11 +92,31 @@ function RuleTest() {
   </form>
 }
 
+const relative = new Intl.RelativeTimeFormat("en", {style: "short"})
+
+function listTime(ms: number | null | undefined, now: number) {
+  if (ms == null) return "—"
+  const date = new Date(ms)
+  const exact = date.toLocaleString()
+  const minutes = Math.floor((now - ms) / 60000)
+  const ago = minutes < -1 ? exact : minutes < 1 ? "Just now"
+    : minutes < 60 ? relative.format(-minutes, "minute")
+    : minutes < 1440 ? relative.format(-Math.floor(minutes / 60), "hour")
+    : relative.format(-Math.floor(minutes / 1440), "day")
+  return <time dateTime={date.toISOString()} title={exact} aria-label={exact}>{ago}</time>
+}
+
 export function Filters({page}: {page: Extract<Page, {view: "filters"}>}) {
   const {settings, lists} = page
-  const {dirty, notify, run, refresh} = useDashboard()
+  const {busy, dirty, notify, run, refresh} = useDashboard()
   const {open, editor} = useEditor(settings.revision)
   const rules = useRef<HTMLTextAreaElement>(null)
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000)
+    return () => clearInterval(timer)
+  }, [])
+  const manual = settings.filters_update_interval === 0
   const active = new Map(lists.map(list => [listKey(list), list]))
   const sources = [...settings.filters]
   if (active.has(0)) sources.push({id: 0, name: "Custom rules", enabled: true, allowlist: false})
@@ -110,7 +130,8 @@ export function Filters({page}: {page: Extract<Page, {view: "filters"}>}) {
     const edit = <button className="link" aria-label={"Edit " + label} disabled={custom && settings.user_rules === null}
       onClick={() => custom ? rules.current?.focus() : open({kind: "source", index, item: source})}>Edit</button>
     return [label, kind, state, list ? number(list.accepted) : "—",
-      list ? number(list.invalid) : "—", list ? number(Math.ceil(list.bytes / 1024)) + " KiB" : "—", edit]
+      list ? number(list.invalid) : "—", list ? number(Math.ceil(list.bytes / 1024)) + " KiB" : "—",
+      list ? listTime(list.last_updated_ms, now) : "—", list ? listTime(list.last_checked_ms, now) : "—", edit]
   })
 
   function refreshLists() {
@@ -118,6 +139,13 @@ export function Filters({page}: {page: Extract<Page, {view: "filters"}>}) {
     run(async () => {
       await api("filters/refresh", "POST", {})
       await refresh("Filter lists refreshed.")
+    })
+  }
+
+  function setStartupRefresh(enabled: boolean) {
+    run(async () => {
+      await api("settings", "PATCH", {revision: settings.revision, refresh_on_startup: enabled})
+      await refresh("Startup preference saved.")
     })
   }
 
@@ -131,7 +159,11 @@ export function Filters({page}: {page: Extract<Page, {view: "filters"}>}) {
         </div>
       </div>
       <p>Refresh reloads local files and checks subscriptions for updates.</p>
-      <div id="sources"><Table headers={["List", "Type", "Status", "Rules", "Skipped", "Size", "Actions"]}
+      <label><input id="refresh_on_startup" type="checkbox" checked={!manual && settings.refresh_on_startup}
+        disabled={busy || dirty || manual} onChange={event => setStartupRefresh(event.currentTarget.checked)}/>
+        Check cached subscriptions on startup</label>
+      {manual && <p>Automatic checks are off because the update interval is zero.</p>}
+      <div id="sources"><Table headers={["List", "Type", "Status", "Rules", "Skipped", "Size", "Last updated", "Last checked", "Actions"]}
         rows={rows} empty="No lists configured."/></div>
     </article>
     <RuleTest/>

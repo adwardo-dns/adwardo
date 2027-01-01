@@ -78,6 +78,8 @@ interface ActiveList extends ListKey {
   accepted: number
   invalid: number
   bytes: number
+  last_updated_ms?: number | null
+  last_checked_ms?: number | null
 }
 
 export interface Client {
@@ -106,6 +108,8 @@ export interface Settings {
   revision: string
   protection_enabled: boolean
   filtering_enabled: boolean
+  refresh_on_startup: boolean
+  filters_update_interval: number
   blocking_mode: string
   blocked_response_ttl: number
   history: {queries: number, max_age_seconds: number, statistics: boolean}
