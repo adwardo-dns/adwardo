@@ -562,6 +562,94 @@ async fn fallback_after_timeout_uses_explicit_tcp_server() {
         "192.0.2.10"
     );
     upstream.await.unwrap();
+    assert_eq!(resolver.stats.failed.load(Relaxed), 0);
+    assert_eq!(
+        resolver.stats.take_upstream_report(),
+        UpstreamReport {
+            failed_attempts: 1,
+            timeouts: 1,
+            fallback_successes: 1,
+            ..Default::default()
+        }
+    );
+    // Neither the fallback nor an idle window proves the primary recovered.
+    assert_eq!(
+        resolver.stats.take_upstream_report(),
+        UpstreamReport::default()
+    );
+    next_request(&silent).await; // discard the original timed-out request
+    for (code, recoveries) in [(ResponseCode::ServFail, 1), (ResponseCode::NXDomain, 0)] {
+        let q = query("primary.test.", RecordType::A);
+        let (reply, ()) = tokio::join!(ask(&resolver, &q, CLIENT), async {
+            let (peer, request) = next_request(&silent).await;
+            let bytes = response(&request, code).to_vec().unwrap();
+            silent.send_to(&bytes, peer).await.unwrap();
+        });
+        assert_eq!(reply.metadata.response_code, code);
+        assert_eq!(
+            resolver.stats.take_upstream_report(),
+            UpstreamReport {
+                recoveries,
+                ..Default::default()
+            }
+        );
+    }
+    assert_eq!(resolver.stats.failed.load(Relaxed), 1);
+}
+
+#[tokio::test]
+async fn retries_and_exhaustion_count_failed_exchanges_separately() {
+    let broken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut s = settings();
+    s.timeout = Duration::from_millis(150);
+    s.upstream_dns = vec![
+        format!("tcp://{}", broken.local_addr().unwrap()),
+        second.local_addr().unwrap().to_string(),
+    ];
+    let resolver = fixture(s, "||blocked.test^").await;
+    let q = query("retry.test.", RecordType::A);
+    for succeeds in [false, true] {
+        let (reply, ()) = tokio::join!(ask(&resolver, &q, CLIENT), async {
+            drop(broken.accept().await.unwrap());
+            let (peer, request) = next_request(&second).await;
+            if succeeds {
+                let bytes = answer(&request, [192, 0, 2, 1]).to_vec().unwrap();
+                second.send_to(&bytes, peer).await.unwrap();
+            }
+        });
+        let (code, expected) = if succeeds {
+            (
+                ResponseCode::NoError,
+                UpstreamReport {
+                    failed_attempts: 1,
+                    retry_successes: 1,
+                    recoveries: 1,
+                    ..Default::default()
+                },
+            )
+        } else {
+            (
+                ResponseCode::ServFail,
+                UpstreamReport {
+                    failed_attempts: 2,
+                    timeouts: 1,
+                    exhausted: 1,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(reply.metadata.response_code, code);
+        assert_eq!(resolver.stats.take_upstream_report(), expected);
+    }
+    ask(&resolver, &q, CLIENT).await;
+    ask(&resolver, &query("blocked.test.", RecordType::A), CLIENT).await;
+    assert_eq!(resolver.stats.cached.load(Relaxed), 1);
+    assert_eq!(resolver.stats.failed.load(Relaxed), 1);
+    assert_eq!(
+        resolver.stats.take_upstream_report(),
+        UpstreamReport::default()
+    );
 }
 
 #[tokio::test]

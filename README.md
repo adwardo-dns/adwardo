@@ -88,8 +88,8 @@ Adwardo writes one line per service event to stderr with a UTC timestamp, severi
 | Level | What you see |
 | --- | --- |
 | `error` | Failed startup, listener, reload, filter refresh or settings operation |
-| `warn` | Errors plus skipped rules and warnings about published changes |
-| `info` (default) | Warnings and errors plus first-run instructions, readiness, shutdown, reloads and changed filters |
+| `warn` | Errors plus skipped rules, warnings about published changes and upstream DNS failures |
+| `info` (default) | Warnings and errors plus first-run instructions, readiness, shutdown, reloads, changed filters and upstream recovery |
 | `debug` | All of the above plus unchanged refreshes and pending filters |
 
 An invalid level produces one warning and falls back to `info`. For example, start Compose with `ADWARDO_LOG_LEVEL=debug docker compose up -d` and inspect `docker compose logs adwardo`.
@@ -101,6 +101,20 @@ A manual refresh of a missing local list produces a line like this.
 ```
 
 Filter 7 still serves its previous rules. Restore the file and refresh again. A warning with `published=true` means the file change already took effect. Check storage before restarting if directory sync failed. For a rejected configuration, run `--check-config` with the same configuration and work directory to see validation details locally.
+
+Adwardo logs the first management failure immediately. If the same operation fails again for the same reason, `repeated_failures` reports the number of suppressed messages once per minute. Filter IDs and HTTP status codes share a group when the operation and reason match.
+
+Every 60 seconds, `upstream_failures` summarizes completed DNS lookups that had failed attempts. Healthy and idle periods stay quiet.
+
+```text
+2027-01-01T10:01:00.000000Z  WARN adwardo: Upstream DNS exchanges failed event="upstream_failures" failed_attempts=4 timeouts=4 transport_errors=0 retry_successes=0 fallback_successes=4 exhausted=0
+```
+
+Here, all four timeouts were followed by fallback answers. `retry_successes` counts answers from another primary attempt. `exhausted` counts lookups where every attempted server failed. A valid DNS reply, including `NXDOMAIN` or `SERVFAIL`, completes an exchange. The dashboard still counts `SERVFAIL` as a failed query.
+
+Only a reply from the affected endpoint clears its failure state. `upstream_recovered` counts those transitions once per minute. A working fallback or a quiet minute cannot establish recovery. Rebuilding the upstream pool resets endpoint state.
+
+A separate writer buffers up to 64 log lines. If stderr stalls, Adwardo drops excess lines so DNS and settings changes can continue. Shutdown waits up to 250 ms for the writer.
 
 Service logs omit DNS names, client addresses, URLs, credentials and private paths. [Query history](#ram-history) is separate and opt-in. Adwardo creates no service log files. The host, Docker or GL.iNet procd controls collection and retention and may write to disk. On flash storage, check the host's log rotation settings.
 

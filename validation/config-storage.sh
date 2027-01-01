@@ -136,8 +136,8 @@ if test "$1" = tmpfs; then
     history_patch 1024 500
     settings_patch "$rename" 500
     settings_patch "$profile}" 500
-    test "$(grep -c 'event="settings_save_failed"' /dev/shm/service.log)" -eq 4
-    test "$(grep -c 'reason="disk_full".*retained_previous=true' /dev/shm/service.log)" -eq 4
+    test "$(grep -c 'event="settings_save_failed"' /dev/shm/service.log)" -eq 1
+    test "$(grep -c 'reason="disk_full".*retained_previous=true' /dev/shm/service.log)" -eq 1
     native GET clients 200
     grep -Fq '"clients":[]' /dev/shm/reply
     native GET settings 200

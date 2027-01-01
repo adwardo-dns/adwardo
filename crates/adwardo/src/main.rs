@@ -54,15 +54,18 @@ Set ADWARDO_UPSTREAM before first start to override Cloudflare (1.1.1.1 and 1.0.
 SIGHUP reloads lists and DNS settings. SIGINT and SIGTERM stop the server.";
 
 fn main() -> ExitCode {
-    if let Err(e) = start() {
+    let result = if let Err(e) = start() {
         if tracing::dispatcher::has_been_set() {
             Failure::fatal(e.as_ref());
         } else {
             eprintln!("adwardo: {e}");
         }
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    };
+    logging::finish();
+    result
 }
 
 fn start() -> Result<()> {
@@ -136,7 +139,7 @@ fn start() -> Result<()> {
         return Err("--import-config cannot be combined with --config".into());
     }
     if !init && !check && import.is_none() {
-        logging::init();
+        logging::init()?;
     }
     let automatic = platform == Platform::Native && config.is_none();
     let (paths, _scratch_guard) = platform.paths(work, config, scratch)?;
@@ -303,7 +306,7 @@ async fn run(paths: Paths, mut initial: Prepared) -> Result<()> {
     let control = Arc::new(Control::new(
         initial.bind.clone(),
         initial.policy.clone(),
-        stats,
+        stats.clone(),
         tx,
     ));
 
@@ -329,6 +332,7 @@ async fn run(paths: Paths, mut initial: Prepared) -> Result<()> {
         _ = interrupt.recv() => {},
         _ = terminate.recv() => {},
         _ = reloads(hangup, paths, active, initial, control, edits) => {},
+        _ = logging::report(&stats) => unreachable!(),
         Some(result) = tasks.join_next() => {
             let error = match result {
                 Ok(Ok(())) => Failure::new("serve", "unexpected_exit"),

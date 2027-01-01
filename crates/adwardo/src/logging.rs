@@ -2,11 +2,18 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
+use std::sync::Mutex;
+use std::time::Duration;
 
+use adwardo_dns::{Stats, UpstreamReport};
+use tokio::time::Instant;
 use tracing::Level;
 use tracing_subscriber::{filter, layer::SubscriberExt};
 
-pub fn init() {
+mod output;
+pub use output::finish;
+
+pub fn init() -> io::Result<()> {
     let (level, invalid) = match std::env::var("ADWARDO_LOG_LEVEL").as_deref() {
         Ok("error") => (Level::ERROR, false),
         Ok("warn") => (Level::WARN, false),
@@ -14,11 +21,13 @@ pub fn init() {
         Ok("debug") => (Level::DEBUG, false),
         _ => (Level::INFO, true),
     };
-    tracing::subscriber::set_global_default(subscriber(level, io::stderr))
+    output::start()?;
+    tracing::subscriber::set_global_default(subscriber(level, || output::Writer))
         .expect("service logging initialized twice");
     if invalid {
         tracing::warn!(target: "adwardo", event = "invalid_log_level", "Invalid ADWARDO_LOG_LEVEL, using info");
     }
+    Ok(())
 }
 
 fn subscriber(
@@ -35,6 +44,105 @@ fn subscriber(
                 .with_writer(writer)
                 .log_internal_errors(false),
         )
+}
+
+const WINDOW: Duration = Duration::from_secs(60);
+
+// Keys come exclusively from the fixed service event and reason vocabulary.
+// A new URL, HTTP status, filter ID or request can never create another group.
+const MAX_GROUPS: usize = 256;
+static REPEATS: Mutex<Vec<Repeat>> = Mutex::new(Vec::new());
+
+struct Repeat {
+    operation: &'static str,
+    reason: &'static str,
+    until: Instant,
+    suppressed: u64,
+}
+
+impl Repeat {
+    fn suppress(
+        groups: &mut Vec<Self>,
+        operation: &'static str,
+        reason: &'static str,
+        now: Instant,
+    ) -> bool {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|g| g.operation == operation && g.reason == reason)
+        {
+            if group.until <= now && group.suppressed == 0 {
+                group.until = now + WINDOW;
+                return false;
+            }
+            group.suppressed += 1;
+            return true;
+        }
+        // Leave headroom for every current combination, even on a busy router.
+        if groups.len() == MAX_GROUPS {
+            return true;
+        }
+        groups.push(Self {
+            operation,
+            reason,
+            until: now + WINDOW,
+            suppressed: 0,
+        });
+        false
+    }
+
+    fn expire(groups: &mut Vec<Self>, now: Instant, mut next: Instant) -> Instant {
+        groups.retain_mut(|group| {
+            if group.until <= now {
+                if group.suppressed == 0 {
+                    return false;
+                }
+                let operation = group.operation;
+                let reason = group.reason;
+                let suppressed = std::mem::take(&mut group.suppressed);
+                if operation == "publication_warning" {
+                    tracing::warn!(target: "adwardo", event = "repeated_failures", operation, reason, suppressed,
+                        "Suppressed repeated publication warnings");
+                } else {
+                    tracing::error!(target: "adwardo", event = "repeated_failures", operation, reason, suppressed,
+                        "Suppressed repeated management failures");
+                }
+                group.until = now + WINDOW;
+            }
+            next = next.min(group.until);
+            true
+        });
+        next
+    }
+}
+
+fn upstream(report: UpstreamReport) {
+    if report.failed_attempts > 0 {
+        tracing::warn!(target: "adwardo", event = "upstream_failures",
+            failed_attempts = report.failed_attempts, timeouts = report.timeouts,
+            transport_errors = report.failed_attempts - report.timeouts,
+            retry_successes = report.retry_successes, fallback_successes = report.fallback_successes,
+            exhausted = report.exhausted, "Upstream DNS exchanges failed");
+    }
+    if report.recoveries > 0 {
+        tracing::info!(target: "adwardo", event = "upstream_recovered", recoveries = report.recoveries,
+            "Previously failing upstreams answered");
+    }
+}
+
+pub async fn report(stats: &Stats) {
+    let mut sample = Instant::now() + WINDOW;
+    let mut next = sample;
+    loop {
+        // A newly created group is never due before the next DNS sample.
+        tokio::time::sleep_until(next).await;
+        let now = Instant::now();
+        if now >= sample {
+            upstream(stats.take_upstream_report());
+            sample = now + WINDOW;
+        }
+        next = Repeat::expire(&mut REPEATS.lock().unwrap(), now, sample);
+    }
 }
 
 pub fn refreshed(trigger: &'static str, changed: bool) {
@@ -155,7 +263,19 @@ impl Failure {
         failure.diagnostic(format!("list request returned HTTP {status}"))
     }
 
+    fn suppressed(self, operation: &'static str) -> bool {
+        Repeat::suppress(
+            &mut REPEATS.lock().unwrap(),
+            operation,
+            self.reason,
+            Instant::now(),
+        )
+    }
+
     pub fn published(self) {
+        if self.suppressed("publication_warning") {
+            return;
+        }
         tracing::warn!(target: "adwardo", event = "publication_warning",
             stage = self.stage, reason = self.reason, published = true,
             "Change took effect, but directory sync or cleanup failed");
@@ -224,6 +344,9 @@ impl Failure {
         retained_previous: Option<bool>,
         message: &'static str,
     ) {
+        if self.suppressed(event) {
+            return;
+        }
         tracing::error!(target: "adwardo", event, trigger, stage = self.stage, filter_id = self.filter_id,
             reason = self.reason, status = self.status, retained_previous, "{message}");
     }
@@ -235,6 +358,92 @@ mod tests {
     use std::io::Seek;
 
     #[test]
+    fn repeats_are_grouped_by_operation_and_cause_until_a_quiet_minute() {
+        let start = Instant::now();
+        let mut groups = Vec::new();
+        let mut output = tempfile::tempfile().unwrap();
+        let log = subscriber(Level::DEBUG, output.try_clone().unwrap());
+        tracing::subscriber::with_default(log, || {
+            let refresh = "filter_refresh_failed";
+            let missing = "file_missing";
+            assert!(!Repeat::suppress(&mut groups, refresh, missing, start));
+            for _ in 0..10_000 {
+                assert!(Repeat::suppress(&mut groups, refresh, missing, start));
+            }
+            let later = start + Duration::from_secs(5);
+            assert!(!Repeat::suppress(
+                &mut groups,
+                refresh,
+                "http_status",
+                later
+            ));
+            assert!(!Repeat::suppress(
+                &mut groups,
+                "reload_failed",
+                missing,
+                later
+            ));
+            assert_eq!(groups.len(), 3);
+            let minute = start + WINDOW;
+            assert_eq!(Repeat::expire(&mut groups, later, later + WINDOW), minute);
+            assert_eq!(output.metadata().unwrap().len(), 0);
+            assert_eq!(
+                Repeat::expire(&mut groups, minute, minute + WINDOW),
+                later + WINDOW
+            );
+            assert!(Repeat::suppress(&mut groups, refresh, missing, minute));
+            Repeat::expire(&mut groups, later + WINDOW, minute + WINDOW);
+            assert_eq!(groups.len(), 1);
+            Repeat::expire(&mut groups, minute + WINDOW, minute + WINDOW * 2);
+            Repeat::expire(&mut groups, minute + WINDOW * 2, minute + WINDOW * 3);
+            assert!(groups.is_empty());
+            let next = minute + WINDOW * 2;
+            assert!(!Repeat::suppress(&mut groups, refresh, missing, next));
+            // An error arriving before a delayed timer can start a fresh window.
+            assert!(!Repeat::suppress(
+                &mut groups,
+                refresh,
+                missing,
+                next + WINDOW
+            ));
+        });
+        output.rewind().unwrap();
+        let text = io::read_to_string(output).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(r#"event="repeated_failures" operation="filter_refresh_failed" reason="file_missing" suppressed=10000"#));
+        assert!(lines[1].ends_with("suppressed=1"));
+    }
+
+    #[test]
+    fn idle_samples_are_silent_and_recoveries_are_separate_from_failures() {
+        let mut output = tempfile::tempfile().unwrap();
+        let log = subscriber(Level::INFO, output.try_clone().unwrap());
+        tracing::subscriber::with_default(log, || {
+            upstream(UpstreamReport::default());
+            upstream(UpstreamReport {
+                failed_attempts: 5,
+                timeouts: 4,
+                retry_successes: 1,
+                fallback_successes: 2,
+                exhausted: 1,
+                recoveries: 0,
+            });
+            upstream(UpstreamReport::default());
+            upstream(UpstreamReport {
+                recoveries: 2,
+                ..Default::default()
+            });
+        });
+        output.rewind().unwrap();
+        let text = io::read_to_string(output).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(r#"event="upstream_failures" failed_attempts=5 timeouts=4 transport_errors=1 retry_successes=1 fallback_successes=2 exhausted=1"#));
+        assert!(lines[1].contains(r#"event="upstream_recovered" recoveries=2"#));
+    }
+
+    #[test]
     fn only_service_fields_reach_stderr_even_at_debug() {
         let mut output = tempfile::tempfile().unwrap();
         let log = subscriber(Level::DEBUG, output.try_clone().unwrap());
@@ -243,7 +452,15 @@ mod tests {
             tracing::debug!(target: "ureq", "private request");
             let error = Failure::new("download", "request_failed").diagnostic("private\nforged");
             let error = Failure::filter(7, "download", error);
-            Failure::at("subscription", error.as_ref()).refresh("scheduled");
+            let failure = Failure::at("subscription", error.as_ref());
+            failure.refresh("scheduled");
+            for id in 8..1_008 {
+                Failure {
+                    filter_id: Some(id),
+                    ..failure
+                }
+                .refresh("manual");
+            }
             Failure::io("sync_config_directory", &io::ErrorKind::StorageFull.into()).published();
             refreshed("scheduled", false);
         });

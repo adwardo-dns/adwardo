@@ -15,7 +15,7 @@ use std::fmt::Write;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use adwardo_filter::{Answer, DnsDecision as Decision, Engine, RecordType as FilterType};
@@ -58,6 +58,25 @@ pub struct Stats {
     pub failed: AtomicU64,
     pub rewritten: AtomicU64,
     pub elapsed_us: AtomicU64,
+    upstream: Mutex<UpstreamReport>,
+}
+
+/// Completed forwarded lookups since the last sample. A timeout is one failed
+/// attempt. A valid DNS error response still completes an exchange.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UpstreamReport {
+    pub failed_attempts: u64,
+    pub timeouts: u64,
+    pub retry_successes: u64,
+    pub fallback_successes: u64,
+    pub exhausted: u64,
+    pub recoveries: u64,
+}
+
+impl Stats {
+    pub fn take_upstream_report(&self) -> UpstreamReport {
+        std::mem::take(&mut *self.upstream.lock().unwrap())
+    }
 }
 
 pub type Active = Arc<RwLock<Arc<Resolver>>>;
@@ -381,7 +400,9 @@ impl Resolver {
             self.stats.cached.fetch_add(1, Relaxed);
             reply
         } else {
-            self.upstreams.query(pool, request, wire).await?
+            self.upstreams
+                .query(pool, request, wire, &self.stats)
+                .await?
         };
         if let Some(engine) = engine
             && self.protection_enabled
@@ -501,7 +522,10 @@ impl Resolver {
                     self.stats.cached.fetch_add(1, Relaxed);
                     cached.reply
                 } else {
-                    let mut answer = self.upstreams.query(pool, &lookup, wire).await?;
+                    let mut answer = self
+                        .upstreams
+                        .query(pool, &lookup, wire, &self.stats)
+                        .await?;
                     if let Some(k) = key {
                         pool.cache.insert_target(k, &mut answer);
                     }

@@ -84,7 +84,9 @@ YAML
             "http://127.0.0.1:32080$route?_=1")
         test "$code" = 401
     done
-    echo '{' > config.yaml
+    # Port changes require a restart. Keep this failure distinct from the
+    # invalid configuration below, since repeated causes are rate-limited.
+    sed 's/32053/32054/' good.yaml > config.yaml
     kill -HUP "$pid"
     wait_for reload_failed
     probe 192.0.2.77

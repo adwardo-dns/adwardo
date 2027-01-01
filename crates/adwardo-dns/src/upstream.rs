@@ -2,6 +2,7 @@ use std::cell::LazyCell;
 use std::collections::{HashMap, hash_map::Entry};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use tokio::time::timeout;
 use crate::cache::Cache;
 use crate::encrypted::{Client, Destination};
 use crate::server::{read_frame, write_frame};
-use crate::{Settings, decode, invalid};
+use crate::{Settings, Stats, decode, invalid};
 
 #[derive(Clone)]
 enum Transport {
@@ -25,6 +26,7 @@ enum Transport {
 
 struct Endpoint {
     addr: SocketAddr,
+    failed: AtomicBool,
     transport: Transport,
 }
 
@@ -180,6 +182,7 @@ impl Target {
             .into_iter()
             .map(|ip| Endpoint {
                 addr: SocketAddr::new(ip, self.port),
+                failed: AtomicBool::new(false),
                 transport: self.transport.clone(),
             })
             .collect();
@@ -383,6 +386,7 @@ impl Upstreams {
         pool: &Pool,
         request: &Message,
         mut wire: Vec<u8>,
+        stats: &Stats,
     ) -> io::Result<Message> {
         let question = &request.queries[0];
         let name = &question.name;
@@ -407,35 +411,64 @@ impl Upstreams {
             .iter()
             .filter(|route| best.is_some() && route.specificity(name) == best)
             .flat_map(|route| &route.servers)
-            .chain(&self.fallback);
-        for server in servers {
+            .map(|server| (server, false))
+            .chain(self.fallback.iter().map(|server| (server, true)));
+        let mut failed = 0;
+        let mut timeouts = 0;
+        for (server, fallback) in servers {
             let id = match &server.transport {
                 Transport::Encrypted(dest) if dest.https() => 0,
                 _ => Message::query().metadata.id,
             };
             wire[..2].copy_from_slice(&id.to_be_bytes());
-            if let Ok(Ok(mut reply)) = timeout(
+            // A UDP truncation retry over TCP is part of the same exchange.
+            let mut reply = match timeout(
                 self.timeout,
                 server.exchange(&self.encrypted, id, question, &wire),
             )
             .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
             {
-                reply.metadata.id = request.metadata.id;
-                reply.metadata.recursion_desired = request.metadata.recursion_desired;
-                reply.metadata.checking_disabled = request.metadata.checking_disabled;
-                // RFC 6840 §5.8. Forward upstream AD only to clients that requested it.
-                reply.metadata.authentic_data &= client_do || request.metadata.authentic_data;
-                reply.queries.clone_from(&request.queries);
-                if added_do {
-                    crate::records::strip_dnssec(&mut reply, request);
+                Ok(reply) => reply,
+                Err(error) => {
+                    failed += 1;
+                    timeouts += u64::from(error.kind() == io::ErrorKind::TimedOut);
+                    server.failed.store(true, Relaxed);
+                    continue;
                 }
-                if self.aaaa_disabled && question.query_type == RecordType::HTTPS {
-                    crate::records::remove_ipv6_hints(&mut reply);
-                }
-                // Even REFUSED and SERVFAIL are completed DNS exchanges.
-                // Retry another server only when the exchange itself fails.
-                return Ok(reply);
+            };
+            // Only a reply from this endpoint clears its outage. Healthy lookups
+            // never lock. Publish all counts for a lookup in the same window.
+            let recovered = server.failed.load(Relaxed) && server.failed.swap(false, Relaxed);
+            if failed != 0 || recovered {
+                let mut report = stats.upstream.lock().unwrap();
+                report.failed_attempts += failed;
+                report.timeouts += timeouts;
+                report.recoveries += u64::from(recovered);
+                report.retry_successes += u64::from(failed != 0 && !fallback);
+                report.fallback_successes += u64::from(failed != 0 && fallback);
             }
+            reply.metadata.id = request.metadata.id;
+            reply.metadata.recursion_desired = request.metadata.recursion_desired;
+            reply.metadata.checking_disabled = request.metadata.checking_disabled;
+            // RFC 6840 §5.8. Forward upstream AD only to clients that requested it.
+            reply.metadata.authentic_data &= client_do || request.metadata.authentic_data;
+            reply.queries.clone_from(&request.queries);
+            if added_do {
+                crate::records::strip_dnssec(&mut reply, request);
+            }
+            if self.aaaa_disabled && question.query_type == RecordType::HTTPS {
+                crate::records::remove_ipv6_hints(&mut reply);
+            }
+            // Even REFUSED and SERVFAIL are completed DNS exchanges.
+            // Retry another server only when the exchange itself fails.
+            return Ok(reply);
+        }
+        if failed != 0 {
+            let mut report = stats.upstream.lock().unwrap();
+            report.failed_attempts += failed;
+            report.timeouts += timeouts;
+            report.exhausted += 1;
         }
         Err(io::Error::other("no upstream DNS answer"))
     }
@@ -474,6 +507,7 @@ async fn bootstrap(name: &Name, settings: &Settings) -> io::Result<Vec<IpAddr>> 
     for &addr in &settings.bootstrap_dns {
         let server = Endpoint {
             addr,
+            failed: AtomicBool::new(false),
             transport: Transport::Udp,
         };
         let (mut addresses, v6) = tokio::join!(

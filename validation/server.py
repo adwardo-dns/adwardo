@@ -274,10 +274,37 @@ class Server:
                 time.sleep(0.05)
         raise RuntimeError("reference did not start\n" + "\n".join(self.tail))
 
-    def reload(self, invalid=False, *, malformed=False):
-        self.path.write_text("{" if malformed else json.dumps(self.config))
+    def reload(self, invalid=False, *, malformed=False, reason="invalid_configuration"):
+        raw = "{" if malformed else json.dumps(self.config)
+        rejected = invalid or malformed
+        if rejected and any('event="reload_failed"' in line and f'reason="{reason}"' in line
+                            for line in list(self.tail)):
+            # Repeated rejections are silent. The single writer cannot open the
+            # second FIFO until it has finished processing the first candidate.
+            for candidate in (raw, "{"):
+                self.path.unlink(missing_ok=True)
+                os.mkfifo(self.path)
+                self.process.send_signal(signal.SIGHUP)
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        fd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+                        break
+                    except OSError as error:
+                        if error.errno != errno.ENXIO or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.005)
+                with os.fdopen(fd, "w") as pipe:
+                    os.set_blocking(fd, True)
+                    pipe.write(candidate)
+            self.path.unlink()
+            self.path.write_text(raw)
+            return
+        self.path.write_text(raw)
         self.process.send_signal(signal.SIGHUP)
-        self.wait("reload_failed" if invalid or malformed else "reloaded")
+        self.wait("reload_failed" if rejected else "reloaded")
+        if rejected:
+            check(f'reason="{reason}"' in self.tail[-1], "unexpected reload failure reason")
 
     def exchange(self, packet, stream=False, ipv6=False):
         if stream:
@@ -297,7 +324,7 @@ class Server:
 
 @contextlib.contextmanager
 def running(args, policy=None, *, persistent=(), responses=None, filtering=None, blocks=(), allow=None,
-            configure=None, import_native=False, glinet=False, log_level="info"):
+            configure=None, import_native=False, glinet=False, log_level="info", stderr=subprocess.PIPE):
     with tempfile.TemporaryDirectory(prefix="adwardo-") as directory, \
             sockets() as (tcp, udp), sockets() as (tcp_alt, udp_alt), \
             concurrent.futures.ThreadPoolExecutor(3) as workers, \
@@ -305,7 +332,7 @@ def running(args, policy=None, *, persistent=(), responses=None, filtering=None,
             socket.socket(type=socket.SOCK_DGRAM) as probe:
         # Bind before choosing the server port. Otherwise the readiness probe
         # can receive its own query while the reference process is starting.
-        if args.reference:
+        if args.reference or stderr != subprocess.PIPE:
             probe.bind((HOST, 0))
         client.bind((HOST, 0))
         server = Server(Path(directory), udp.getsockname()[1], udp_alt.getsockname()[1], args)
@@ -346,15 +373,16 @@ def running(args, policy=None, *, persistent=(), responses=None, filtering=None,
                    "-c", str(server.path), "-w", directory, "-l", "syslog"]
         if args.reference:
             cmd.append("--no-check-update")
-        with subprocess.Popen(cmd, cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        with subprocess.Popen(cmd, cwd=directory, stdout=subprocess.DEVNULL, stderr=stderr,
                               env=dict(os.environ, ADWARDO_LOG_LEVEL=log_level),
                               text=True, errors="replace") as process:
             server.process = process
             upstream = workers.submit(serve, tcp, udp, server.seen, stop, ADDRESS, responses)
             alternate = workers.submit(serve, tcp_alt, udp_alt, server.seen, stop, ALT)
-            workers.submit(server.read_log)
+            if process.stderr:
+                workers.submit(server.read_log)
             try:
-                if args.reference:
+                if args.reference or not process.stderr:
                     server.wait_reference(probe)
                 else:
                     server.wait("ready")
@@ -552,9 +580,7 @@ def tests(server):
         ask("from-cache.test", via=(), ipv6=True, stream=True)
         ask("from-cache.test", None, NXDOMAIN, stream=True)
     desk["ids"].append("127.0.0.1/32")
-    server.path.write_text(json.dumps(server.config))
-    server.process.send_signal(signal.SIGHUP)
-    server.wait("reload_failed")
+    server.reload(invalid=True)
     ask("by-tag.test", None, NXDOMAIN, via=())
     desk["ids"].pop()
     desk["use_global_settings"] = False
@@ -596,12 +622,12 @@ def tests(server):
     print("ok  client routes, cache opt-in, negative answers, fallback and IP isolation")
 
     dns["bootstrap_dns"] = [primary]
-    for index, bad in enumerate((f"{HOST}:{server.address[1]}", f"resolver.endpoint.test:{server.address[1]}",
-                                 "missing.test:53", "tcp://")):
+    for index, (bad, reason) in enumerate([
+            (f"{HOST}:{server.address[1]}", "invalid_configuration"),
+            (f"resolver.endpoint.test:{server.address[1]}", "operation_failed"),
+            ("missing.test:53", "io_error"), ("tcp://", "invalid_configuration")]):
         desk["upstreams"] = [bad]
-        server.path.write_text(json.dumps(server.config))
-        server.process.send_signal(signal.SIGHUP)
-        server.wait("reload_failed")
+        server.reload(invalid=True, reason=reason)
         ask("from-cache.test", ALT, via=())
         ask(f"retained{index}.test", ALT, via=("alternate udp",))
     desk["upstreams"] = [f"[/lab.test/]resolver.endpoint.test:{server.alternate.split(':')[1]}"]

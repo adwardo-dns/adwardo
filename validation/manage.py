@@ -11,6 +11,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -22,6 +23,38 @@ from types import SimpleNamespace
 from history import configure
 from server import (ADDRESS, ALT, FIXTURE_AUTH, FIXTURE_HASH, HOST, NXDOMAIN, OLD, check, client,
                     request, running, sockets, verify)
+
+
+def stalled_logs(binary):
+    args = SimpleNamespace(bench=False, reference=False, binary=binary)
+    for closed in (True, False):
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as reader, os.fdopen(write, "wb") as writer:
+            if closed:
+                reader.close()
+            else:
+                os.set_blocking(write, False)
+                with contextlib.suppress(BlockingIOError):
+                    while True:
+                        os.write(write, b"x" * 4096)
+                os.set_blocking(write, True)
+            with running(args, stderr=writer) as server:
+                # Exceed the log queue capacity. Each DNS answer proves the
+                # corresponding reload completed, even when stderr cannot drain.
+                for i in range(1, 81):
+                    expected = f"192.0.2.{i}"
+                    server.config["user_rules"] = [f"||rewrite.test^$dnsrewrite={expected}"]
+                    server.path.write_text(json.dumps(server.config))
+                    server.process.send_signal(signal.SIGHUP)
+                    query = request("rewrite.test", i)
+                    deadline = time.monotonic() + 3
+                    while True:
+                        address, _ = verify(server.exchange(query), query, (expected, OLD, f"192.0.2.{i-1}"))
+                        if address == expected:
+                            break
+                        check(time.monotonic() < deadline, "logging blocked a reload")
+                        time.sleep(0.005)
+    print("PASS DNS, reloads and shutdown with closed or stalled stderr")
 
 
 def service_logs(binary):
@@ -65,11 +98,12 @@ def service_logs(binary):
     with running(args, configure=compatible, import_native=True, log_level="private\nforged") as server:
         server.list.unlink()
         with contextlib.closing(http.client.HTTPConnection(*server.web, timeout=5)) as web:
-            web.request("POST", "/control/filtering/refresh", body='{"whitelist":false}',
-                        headers={"Content-Type": "application/json", "Authorization": FIXTURE_AUTH,
-                                 "X-Test": "private-header"})
-            reply = web.getresponse()
-            check(reply.status == 500 and reply.read() == b"operation failed", "compatibility response changed")
+            for _ in range(5):
+                web.request("POST", "/control/filtering/refresh", body='{"whitelist":false}',
+                            headers={"Content-Type": "application/json", "Authorization": FIXTURE_AUTH,
+                                     "X-Test": "private-header"})
+                reply = web.getresponse()
+                check(reply.status == 500 and reply.read() == b"operation failed", "compatibility response changed")
         server.config["private-setting\nforged"] = "private-value"
         server.reload(invalid=True)
         query = request("blocked.test", 101)
@@ -79,7 +113,7 @@ def service_logs(binary):
                                                   "reload_failed", "shutdown"]
           and text.count("retained_previous=true") == 2 and text.count(" ERROR ") == 2
           and "private" not in text and "forged" not in text and FIXTURE_AUTH not in text,
-          "expected one safe event per failed operation with info fallback")
+          "expected one safe event per operation and cause with info fallback")
     print("PASS CLI output, listener error, levels, compatibility refresh and newline redaction")
 
 
@@ -554,6 +588,7 @@ if __name__ == "__main__":
     parser.add_argument("--slow", action="store_true", help="also delay a subscribed list for nine seconds")
     args = parser.parse_args()
     service_logs(args.binary)
+    stalled_logs(args.binary)
     setup(args.binary)
     startup_refresh(args.binary)
     run(args.binary)

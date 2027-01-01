@@ -120,8 +120,10 @@ def run(binary, scratch, publisher, schema):
             check(publisher.requests == pair * 4 and server.path.read_bytes() == original,
                   "unexpected download or firmware configuration write")
         # A rejected edit must keep the last working policy in memory.
+        port = next(p for p in (32054, 32055, 32056) if p not in (server.address[1], server.web[1]))
         for edit, event, blocked in (
             ({"user_rules": ["||saved.test^"], "adwardo": {"history": {"queries": 8}}}, "reloaded", True),
+            ({"dns": server.config["dns"] | {"port": port}}, "reload_failed", True),
             ({"adwardo": {"unknown": True}}, "reload_failed", True),
             ({}, "reloaded", False),
         ):
@@ -129,13 +131,15 @@ def run(binary, scratch, publisher, schema):
             server.path.write_bytes(updated)
             server.process.send_signal(signal.SIGHUP)
             server.wait(event)
+            if "dns" in edit:
+                check('reason="restart_required"' in server.tail[-1], "did not recognize a port change")
             dns("saved.test", blocked)
             dns("cached.test", True)
             check(server.path.read_bytes() == updated and deny_path.read_bytes() == data
                   and allow_path.read_bytes() == allow and publisher.requests == pair * 4,
                   "reload wrote the configuration or cache, or downloaded a list")
     check(not list(scratch.iterdir()), "shutdown left private files")
-    print(f"ok  GL.iNet schema {schema} offline check, first download, cache handover, YAML edits, 32 DNS replies, eleven 401s, rollback and cleanup")
+    print(f"ok  GL.iNet schema {schema} offline check, first download, cache handover, YAML edits, 36 DNS replies, eleven 401s, rollback and cleanup")
 
 
 class Publisher(BaseHTTPRequestHandler):
