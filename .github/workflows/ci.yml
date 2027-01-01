@@ -54,6 +54,7 @@ jobs:
           cargo build --locked -p adwardo
       - name: Exercise DNS, live settings, history and both GL.iNet layouts
         run: |
+          python3 -B validation/test_updates.py
           for suite in server manage history glinet; do
             python3 -B "validation/$suite.py" --binary target/debug/adwardo
           done
