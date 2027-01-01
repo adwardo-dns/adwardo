@@ -12,5 +12,13 @@ codegen-units = 1
 
 [profile.release]
 strip = "debuginfo"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+opt-level = "s"
+
+# Keep DNS processing and filter lookups optimized for speed on routers.
+[profile.release.package.adwardo-filter]
+opt-level = 3
+
+[profile.release.package.adwardo-dns]
+opt-level = 3
