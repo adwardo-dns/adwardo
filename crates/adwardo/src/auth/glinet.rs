@@ -3,32 +3,14 @@
 #[cfg(any(test, target_os = "linux"))]
 use std::{fs::File, io, os::unix::fs::MetadataExt, time::SystemTime};
 
-use hyper::{HeaderMap, StatusCode, header::COOKIE};
+#[cfg(test)]
+use hyper::header::COOKIE;
+use hyper::{HeaderMap, StatusCode};
 #[cfg(any(test, target_os = "linux"))]
 use rustix::fs::{Mode, OFlags};
 
 fn token(headers: &HeaderMap) -> Option<&str> {
-    let mut found = None;
-    for cookies in headers.get_all(COOKIE) {
-        for pair in cookies.to_str().ok()?.split(';') {
-            let (name, value) = pair.trim_start().split_once('=')?;
-            if name.is_empty() || name.contains([' ', '\t', ',']) || value.contains(',') {
-                return None;
-            }
-            if name == "Admin-Token" {
-                if found.is_some()
-                    || !(1..=128).contains(&value.len())
-                    || !value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                {
-                    return None;
-                }
-                found = Some(value);
-            }
-        }
-    }
-    found
+    super::cookie(headers, "Admin-Token")
 }
 
 #[cfg(not(target_os = "linux"))]

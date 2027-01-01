@@ -1,13 +1,44 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {api, listKey, readPage} from "../src/api.ts"
-import {authorize, forgetCredentials, startDashboard, Unauthorized} from "../src/session.ts"
+import {authorize, forgetCredentials, logout, startDashboard, Unauthorized} from "../src/session.ts"
+import {currentView, href, views} from "../src/navigation.ts"
 import {clientChange, sourceChange} from "../src/changes.ts"
+
+function native(t) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "location")
+  globalThis.location = new URL("http://dashboard.test:3000/filters")
+  t.after(() => {
+    forgetCredentials()
+    if (descriptor) Object.defineProperty(globalThis, "location", descriptor)
+    else delete globalThis.location
+  })
+  return startDashboard({hasAttribute: () => false})
+}
+
+test("all views have unique links and round-trip on both panel mounts and native URLs", () => {
+  const paths = ["/", "/queries", "/filters", "/dns", "/clients", "/history"]
+  assert.deepEqual(Object.keys(views).map(view => href(view, false, {})), paths)
+  for (const prefix of ["", "/control/adwardo/", "/adguardhome/"]) {
+    const panel = !!prefix
+    for (const view of Object.keys(views)) {
+      const url = new URL(href(view, panel, {pathname: prefix}), "https://panel.test")
+      assert.equal(currentView(panel, url), view)
+      if (panel) assert.equal(url.pathname, prefix)
+      else assert.equal(url.hash, "")
+      assert.equal(url.search, "")
+    }
+  }
+  assert.equal(currentView(true, {hash: "#//other.test/"}), "overview")
+  assert.equal(currentView(false, {pathname: "/", hash: "#/filters"}), "overview")
+})
 
 test("the router session stays on the same origin and never prompts for Basic credentials", async t => {
   const {login, settingsNotice} = startDashboard({hasAttribute: key => key === "data-glinet"})
   assert.equal(login.kind, "glinet")
   assert.match(settingsNotice, /config\.yaml/)
+  await assert.rejects(authorize("example", "test"), Unauthorized)
+  await assert.rejects(logout(), Unauthorized)
   t.after(forgetCredentials)
   let status = 200
   t.mock.method(globalThis, "fetch", async (path, request) => {
@@ -26,28 +57,63 @@ test("the router session stays on the same origin and never prompts for Basic cr
   await assert.rejects(api("settings"), /Sign in to GL.iNet/)
 })
 
-test("overview requests run one at a time with tab credentials only", async t => {
+test("only sign-in sends Basic credentials and a reload opens Filters directly", async t => {
+  native(t)
   const calls = []
   let active = false
   t.mock.method(globalThis, "fetch", async (path, request) => {
     assert.equal(active, false)
     active = true
-    calls.push(path)
-    assert.equal(request.credentials, "omit")
+    calls.push(request.method + " " + path)
+    assert.equal(request.credentials, "same-origin")
+    assert.equal(request.headers.get("X-Adwardo"), location.origin)
     assert.equal(request.redirect, "error")
     assert.equal(request.cache, "no-store")
-    const encoded = request.headers.get("Authorization").slice(6)
-    assert.equal(Buffer.from(encoded, "base64").toString(), "example:ü")
+    const authorization = request.headers.get("Authorization")
+    if (request.method === "POST") {
+      assert.equal(Buffer.from(authorization.slice(6), "base64").toString(), "example:ü")
+    } else assert.equal(authorization, null)
     await new Promise(resolve => setImmediate(resolve))
     active = false
+    return path === "/api/v1/session" ? new Response(null, {status: 204}) : Response.json({})
+  })
+  await authorize("example", "ü")
+  await readPage("overview")
+  startDashboard({hasAttribute: () => false})
+  await readPage(currentView(false))
+  await logout()
+  assert.deepEqual(calls, [
+    "POST /api/v1/session", "GET /api/v1/status", "GET /api/v1/stats", "GET /api/v1/stats/history",
+    "GET /api/v1/queries?limit=5", "GET /api/v1/status", "GET /api/v1/settings", "GET /api/v1/filters",
+    "DELETE /api/v1/session",
+  ])
+})
+
+test("a missing session stops the deep link read before any page data", async t => {
+  native(t)
+  const fetch = t.mock.method(globalThis, "fetch", async path => {
+    assert.equal(path, "/api/v1/status")
+    return new Response(null, {status: 401})
+  })
+  await assert.rejects(readPage("filters"), Unauthorized)
+  assert.equal(fetch.mock.callCount(), 1)
+})
+
+test("aborting an old page read cancels the request and leaves the session usable", async t => {
+  native(t)
+  const controller = new AbortController()
+  let calls = 0
+  t.mock.method(globalThis, "fetch", async (path, request) => {
+    if (++calls === 1) return new Promise((_, reject) => {
+      request.signal.addEventListener("abort", () => reject(request.signal.reason))
+    })
     return Response.json({})
   })
-  authorize("example", "ü")
-  t.after(forgetCredentials)
-  await readPage("overview")
-  assert.deepEqual(calls, [
-    "/api/v1/status", "/api/v1/stats", "/api/v1/stats/history", "/api/v1/queries?limit=5",
-  ])
+  const pending = readPage("filters", controller.signal)
+  controller.abort()
+  await assert.rejects(pending, {name: "AbortError"})
+  await readPage("history")
+  assert.equal(calls, 3)
 })
 
 test("access changes require the requested revision and stale reads fail", async t => {
@@ -61,8 +127,7 @@ test("access changes require the requested revision and stale reads fail", async
     }
     return Response.json(responses.shift())
   })
-  authorize("example", "test")
-  t.after(forgetCredentials)
+  native(t)
   await assert.rejects(readPage("access"), /Clients changed/)
   await assert.rejects(api("access", "PUT", {}, "a"), /Configuration changed/)
 })
@@ -72,7 +137,7 @@ test("sign-out cancels requests and prevents further reads", async t => {
     new Promise((resolve, reject) => {
       request.signal.addEventListener("abort", () => reject(request.signal.reason))
     }))
-  authorize("example", "test")
+  native(t)
   const pending = readPage("overview")
   forgetCredentials()
   await assert.rejects(pending, {name: "AbortError"})
@@ -82,9 +147,9 @@ test("sign-out cancels requests and prevents further reads", async t => {
 
 test("a rejected sign-in hides server details", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response("private response", {status: 401}))
-  assert.throws(() => authorize("a:b", "test"), /username/)
-  authorize("example", "test")
-  t.after(forgetCredentials)
+  native(t)
+  await assert.rejects(authorize("a:b", "test"), /username/)
+  await assert.rejects(authorize("example", "test"), /Check your username and password/)
   await assert.rejects(readPage("overview"), error => error instanceof Unauthorized && !error.message.includes("private"))
 })
 
@@ -95,21 +160,19 @@ test("switching dashboards cancels old requests and clears the previous login", 
     calls.push(request)
     return Response.json({})
   })
-  authorize("example", "test")
+  native(t)
   await api("settings")
   startDashboard({hasAttribute: key => key === "data-glinet"})
   assert.equal(calls[0].signal.aborted, true)
   await api("settings")
   assert.equal(calls[1].headers.has("Authorization"), false)
   const {login, settingsNotice} = startDashboard({hasAttribute: () => false})
-  assert.equal(login.kind, "basic")
+  assert.equal(login.kind, "native")
   assert.equal(settingsNotice, undefined)
   assert.equal(calls[1].signal.aborted, true)
-  await assert.rejects(api("settings"), Unauthorized)
-  authorize("example", "test")
   await api("settings")
-  assert.equal(calls[2].headers.has("X-Adwardo"), false)
-  assert.equal(calls[2].credentials, "omit")
+  assert.equal(calls[2].headers.get("X-Adwardo"), location.origin)
+  assert.equal(calls[2].credentials, "same-origin")
 })
 
 const json = value => JSON.parse(JSON.stringify(value))

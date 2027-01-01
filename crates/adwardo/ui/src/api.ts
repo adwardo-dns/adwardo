@@ -141,41 +141,42 @@ const errors: Record<number, string> = {
 }
 
 export async function api<T = void>(
-  path: string, method = "GET", data?: object, revision?: string,
+  path: string, method = "GET", data?: object, revision?: string, signal?: AbortSignal,
 ): Promise<T> {
   const headers = new Headers()
   if (data) headers.set("Content-Type", "application/json")
   if (revision) headers.set("If-Match", '"' + revision + '"')
-  const response = await sessionFetch(path, method, headers, JSON.stringify(data))
+  const response = await sessionFetch(path, method, headers, JSON.stringify(data), signal)
   if (!response.ok) throw new Error(errors[response.status] || "Server returned HTTP " + response.status)
   if (response.headers.get("Content-Type")?.includes("application/json")) return response.json()
   return undefined as T
 }
 
-export function readLog(before?: number) {
-  return api<Log>("queries?limit=51" + (before ? "&before=" + before : ""))
+export function readLog(before?: number, signal?: AbortSignal) {
+  return api<Log>("queries?limit=51" + (before ? "&before=" + before : ""), "GET", undefined, undefined, signal)
 }
 
 export type View = "overview" | "queries" | "filters" | "resolver" | "access" | "history"
 
-// Keep requests sequential to avoid concurrent authentication work on the router.
-export async function readPage(view: View) {
-  const status = await api<Status>("status")
+// Check the session before loading page data. Back/Forward can cancel the whole read.
+export async function readPage(view: View, signal?: AbortSignal) {
+  const read = <T>(path: string) => api<T>(path, "GET", undefined, undefined, signal)
+  const status = await read<Status>("status")
   if (view === "overview") {
-    const stats = await api<Stats>("stats")
-    const report = await api<Report | {enabled: false}>("stats/history")
-    const recent = await api<Log>("queries?limit=5")
+    const stats = await read<Stats>("stats")
+    const report = await read<Report | {enabled: false}>("stats/history")
+    const recent = await read<Log>("queries?limit=5")
     return {view, status, stats, report, recent} as const
   }
-  if (view === "queries") return {view, status, log: await readLog()} as const
-  const settings = await api<Settings>("settings")
+  if (view === "queries") return {view, status, log: await readLog(undefined, signal)} as const
+  const settings = await read<Settings>("settings")
   if (view === "filters") {
-    const {lists} = await api<{lists: ActiveList[]}>("filters")
+    const {lists} = await read<{lists: ActiveList[]}>("filters")
     return {view, status, settings, lists} as const
   }
   if (view === "access") {
-    const access = await api<Access>("access")
-    const profiles = await api<Profiles>("clients")
+    const access = await read<Access>("access")
+    const profiles = await read<Profiles>("clients")
     if (profiles.revision !== settings.revision) throw new Error("Clients changed. Refresh this view.")
     if (Object.values(access).some((list: string[]) => list.some(entry => /[\r\n]/.test(entry)))) {
       throw new Error("This access list contains multiline entries and cannot be edited here.")

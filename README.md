@@ -143,7 +143,7 @@ For interactive setup without a plaintext password file, use a private terminal 
 2. Save the generated password for `admin` before closing the terminal. Setup shows it once and stores only a bcrypt hash in the private `Adwardo.yaml`. The command exits before opening any listeners. It refuses to overwrite a file or print the password to redirected output.
 3. Run the second command and open [the local dashboard](http://127.0.0.1:3000/). DNS listens on `127.0.0.1:1053`. Both history stores and the AGH compatibility API start disabled. Add a list or write rules under **Filters**. A fresh setup contains no filter subscriptions.
 
-Use an SSH tunnel to loopback for a remote instance. Keep the listener private. HTTP Basic authentication does not encrypt traffic.
+Keep the listener private. Use an SSH tunnel to loopback or an HTTPS reverse proxy that preserves the original Host header. Plain HTTP exposes both the password at sign-in and the session cookie in transit.
 
 ### Dashboard controls
 
@@ -151,11 +151,16 @@ For manual configuration, set `http.address` to a free socket and configure a us
 
 On macOS, `htpasswd -nB -C 10 admin` prompts for a password and prints an entry for `admin`. Copy only the hash after the first colon into the quoted `password` field. Keep the file private and restart the service after changing users. A signed-in router panel session does not provide a native account.
 
-- The sign-in page and its CSS and JavaScript ship inside the binary. Every data operation requires authentication. The page holds credentials in tab memory until sign-out or reload. It uses no external services or browser storage. Browser password managers are independent of Adwardo.
+Bookmark any page directly. Overview uses `/`, Query log `/queries`, Filters `/filters`, DNS settings `/dns`, Clients `/clients` and History `/history`. Signing in opens the requested page. Back and Forward work between pages. Reloading keeps the page and the active session. Save edits before reloading.
+
+The embedded dashboard sends the password at sign-in and uses an `HttpOnly`, `SameSite=Strict` session cookie for subsequent requests. HTTPS sets `Secure`. Direct HTTP uses a separate cookie without `Secure`. The two addresses require separate sign-ins. Tabs on the same origin share a session. Sign out to end it across those tabs.
+
+Adwardo holds up to 16 sessions in RAM. A new sign-in at capacity replaces the least recently used session. Sessions expire after 30 minutes without a request, after 8 hours total or when Adwardo restarts. Settings changes and filter refreshes preserve them.
+
 - **Overview** reports counters since startup. Use Refresh for an updated snapshot. Pausing protection persists until resumed. Access checks and explicit rewrites remain active. The interface distinguishes a pause from disabling default filtering.
 - **Filters** shows active rule counts and skipped entries. For subscriptions, **Last updated** shows when the current local file was written. **Last checked** shows the last successful check since startup, including unchanged replies. Hover for the exact local time. A dash means no time is available. **Check cached subscriptions on startup** is on by default. **Refresh lists** reloads local files and checks subscriptions when protection is active. Test a domain against one client's active filters without forwarding a query. Use custom rules for exceptions or rewrites. Use **Add list** to subscribe to a blocklist or allowlist. **Edit** can rename, disable, re-enable or remove a source. Saved URLs and checksums stay private. Use YAML for local paths and changing an existing URL or checksum.
 - **DNS settings** edits upstreams, fallbacks, bootstrap addresses, cache size and filtering options. **Clients** manages [persistent profiles](#clients-and-returned-answers), allowed and denied clients and blocked names. Changes use the [native API](#control-api). Keep an accessible copy of your working configuration.
-- **History** controls two independent, opt-in RAM stores. **Query log** pages through recent entries, 50 at a time. Search and result filters apply to the visible page. Clearing the log leaves statistics intact. The dashboard is unavailable in firmware mode.
+- **History** controls two independent, opt-in RAM stores. **Query log** pages through recent entries, 50 at a time. Search and result filters apply to the visible page. Clearing the log leaves statistics intact.
 
 ### RAM history
 
@@ -209,7 +214,7 @@ Run `adwardo --glinet -c /etc/AdGuardHome/config.yaml -w /etc/AdGuardHome -l sys
 
 - In this mode, wildcard listener addresses become loopback addresses for dnsmasq and the local web proxy. The router controls DNS redirection. Direct client handling needs separate testing.
 - Enabled local address and CNAME rewrites are applied. The service refuses active AGH TLS listeners, DHCP, Safe Browsing, parental controls, Safe Search and blocked-service lists. Run `--glinet --check-config` with the same config and work paths on a copy to review unsupported fields.
-- During an Adwardo trial, sign in to the router over HTTPS, then open `https://<router>/control/adwardo/` using the same host and port. Include the trailing slash. On this firmware the built-in **Settings Page** link targets plain HTTP on port 3000. Adwardo keeps that listener on loopback. Use the existing HTTPS proxy instead.
+- During an Adwardo trial, sign in to the router over HTTPS, then open `https://<router>/control/adwardo/` using the same host and port. Include the trailing slash. Panel links use fragments such as `/control/adwardo/#/filters` and follow the router’s login lifetime. On this firmware the built-in **Settings Page** link targets plain HTTP on port 3000. Adwardo keeps that listener on loopback. Use the existing HTTPS proxy instead.
 - The dashboard, its API and the read-only `/control/stats` and `/control/stats_info` routes check [GL.iNet authentication](https://github.com/AdguardTeam/AdGuardHome/issues/8446) on every request. Writes require the dashboard header and a browser reporting `Sec-Fetch-Site: same-origin`. These two panel routes work independently of the optional AdGuard Home API. Sign out in GL.iNet. Further requests then return 401. Detailed [RAM history](#ram-history) is off by default.
 - Dashboard edits use the existing YAML layout. For example, a protection change updates `dns.protection_enabled` on schema 14 or `filtering.protection_enabled` on schema 35. A list or client rename keeps unrecognized fields and other records. The original listener addresses and port formatting stay intact for GL.iNet’s Local Access page. On firmware 4.10.0, that page can miss a quoted web address. `--glinet --check-config` warns about quoted `http.address` values and leaves the file untouched.
 - Adwardo keeps its own options in the same file under `adwardo`. RAM history uses `adwardo.history`. The [startup check](#filter-subscriptions) uses `adwardo.refresh_on_startup`. Lists added through the dashboard use the regular filter arrays plus an entry in `adwardo.subscriptions` with the list ID and optional SHA-256 pin. Each subscribed ID must identify exactly one list. The file may contain private URLs. Keep it private.
@@ -234,7 +239,7 @@ The first backup creates a private `.adwardo-backup/` directory beside the YAML.
 
 ### Control API
 
-Outside [GL.iNet mode](#glinet-binary-compatibility), Adwardo uses HTTP Basic authentication. For the [example address](Adwardo.example.yaml), `curl -fsS -u admin http://127.0.0.1:3000/api/v1/status` prompts for a password. The native API works whenever HTTP is configured. Counters live in RAM until restart. [History](#ram-history) is optional.
+Outside [GL.iNet mode](#glinet-binary-compatibility), scripts and Home Assistant use HTTP Basic authentication. Dashboard cookies apply only to the native dashboard endpoints. For the [example address](Adwardo.example.yaml), `curl -fsS -u admin http://127.0.0.1:3000/api/v1/status` prompts for a password. The native API works whenever HTTP is configured. Counters live in RAM until restart. [History](#ram-history) is optional.
 
 | Operation | Native | Optional AGH |
 | --- | --- | --- |

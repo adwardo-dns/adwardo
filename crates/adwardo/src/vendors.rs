@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use adwardo_dns::Stats;
 use http_body_util::Full;
 use hyper::{
-    Method, Request, Response,
-    header::{CACHE_CONTROL, WWW_AUTHENTICATE},
+    Method, Request, Response, StatusCode,
+    header::{ALLOW, CACHE_CONTROL, SET_COOKIE, WWW_AUTHENTICATE},
 };
 
-use crate::auth::{Provider, local::User};
+use crate::auth::{Provider, local::User, session};
 use crate::config::{self, Paths};
 use crate::control::{Reply, assets};
 
@@ -140,6 +140,24 @@ impl Site {
         {
             return assets::serve(response, req.headers(), asset).map(Target::Reply);
         }
+        // Session cookies never authorize compatibility calls. Scripts keep
+        // their Basic challenge, while the dashboard handles its own login.
+        if path == session::PATH
+            || (req.headers().contains_key("x-adwardo")
+                && crate::api::native::dashboard_methods(path).is_some())
+        {
+            let response = match self.provider.dashboard(req, users).await {
+                Ok(session::Access::Api) => return Ok(Target::Api(path)),
+                Ok(session::Access::SetCookie(value)) => response
+                    .status(StatusCode::NO_CONTENT)
+                    .header(SET_COOKIE, value),
+                Err(StatusCode::METHOD_NOT_ALLOWED) => response
+                    .status(StatusCode::METHOD_NOT_ALLOWED)
+                    .header(ALLOW, "POST, DELETE"),
+                Err(status) => response.status(status),
+            };
+            return response.body(Full::default()).map(Target::Reply);
+        }
         if let Err(status) = authenticated.await {
             return response
                 .status(status)
@@ -148,5 +166,138 @@ impl Site {
                 .map(Target::Reply);
         }
         Ok(Target::Api(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::prelude::*;
+    use hyper::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN};
+
+    #[tokio::test]
+    async fn native_login_and_cookie_scope() {
+        let site = Web::Standalone.start();
+        let stats = Stats::default();
+        let users = [User {
+            name: "test".into(),
+            password: bcrypt::hash("sample", 4).unwrap(),
+        }];
+        let call = async |req: Request<()>| match site.route(&req, &users, &stats).await.unwrap() {
+            Target::Reply(response) => response,
+            Target::Api(path) => {
+                assert!(crate::api::native::dashboard_methods(path).is_some());
+                Response::new(Full::default())
+            }
+        };
+        let auth = format!("Basic {}", BASE64_STANDARD.encode("test:sample"));
+        let session = session::PATH;
+        let status = "/api/v1/status";
+        for (scheme, name, attributes) in [
+            ("http", "adwardo-http", "Path=/api/v1/"),
+            ("https", "__Host-adwardo", "Path=/; Secure"),
+        ] {
+            let origin = format!("{scheme}://example.test:3000");
+            let request = |path: &str| {
+                Request::builder()
+                    .uri(path)
+                    .header(HOST, "example.test:3000")
+                    .header("x-adwardo", &origin)
+            };
+            let login = || {
+                request(session)
+                    .method(Method::POST)
+                    .header(ORIGIN, &origin)
+            };
+            let anonymous = call(request(status).body(()).unwrap()).await;
+            assert_eq!(anonymous.status(), 401);
+            assert!(!anonymous.headers().contains_key(WWW_AUTHENTICATE));
+            let bad = call(
+                login()
+                    .header(AUTHORIZATION, "Basic invalid")
+                    .body(())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(bad.status(), 401);
+            assert!(!bad.headers().contains_key(SET_COOKIE));
+            let response = call(
+                login()
+                    .header(AUTHORIZATION, &auth)
+                    .header(
+                        "x-forwarded-proto",
+                        if scheme == "http" { "https" } else { "http" },
+                    )
+                    .body(())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(response.status(), 204);
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            let (pair, flags) = response.headers()[SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split_once("; ")
+                .unwrap();
+            assert!(pair.starts_with(&format!("{name}=")));
+            assert_eq!(flags, format!("{attributes}; HttpOnly; SameSite=Strict"));
+            let signed = |path: &str| request(path).header(COOKIE, pair);
+            assert_eq!(call(signed(status).body(()).unwrap()).await.status(), 200);
+            assert_eq!(
+                call(signed("/control/status").body(()).unwrap())
+                    .await
+                    .status(),
+                401
+            );
+            let basic = call(Request::get(status).header(COOKIE, pair).body(()).unwrap()).await;
+            assert_eq!(basic.status(), 401);
+            assert!(basic.headers().contains_key(WWW_AUTHENTICATE));
+            assert_eq!(
+                call(signed(status).header(COOKIE, pair).body(()).unwrap())
+                    .await
+                    .status(),
+                401
+            );
+            let other = Request::get(status)
+                .header(HOST, "example.test:3001")
+                .header("x-adwardo", format!("{scheme}://example.test:3001"))
+                .header(COOKIE, pair);
+            assert_eq!(call(other.body(()).unwrap()).await.status(), 401);
+            let save = || signed("/api/v1/settings").method(Method::PATCH);
+            for denied in [
+                save(),
+                save().header(ORIGIN, "null"),
+                save().header(ORIGIN, "https://other.test"),
+                save()
+                    .header(ORIGIN, &origin)
+                    .header("sec-fetch-site", "same-site"),
+                signed(session).method(Method::DELETE),
+                login()
+                    .header(HOST, "other.test")
+                    .header(AUTHORIZATION, &auth),
+            ] {
+                assert_eq!(call(denied.body(()).unwrap()).await.status(), 403);
+            }
+            assert_eq!(
+                call(save().header(ORIGIN, &origin).body(()).unwrap())
+                    .await
+                    .status(),
+                200
+            );
+            let deleted = call(
+                signed(session)
+                    .method(Method::DELETE)
+                    .header(ORIGIN, &origin)
+                    .body(())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(deleted.status(), 204);
+            assert_eq!(
+                deleted.headers()[SET_COOKIE],
+                format!("{name}=; {flags}; Max-Age=0")
+            );
+            assert_eq!(call(signed(status).body(()).unwrap()).await.status(), 401);
+        }
     }
 }

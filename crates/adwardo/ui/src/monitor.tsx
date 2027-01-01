@@ -157,7 +157,6 @@ export function Overview({page}: {page: Extract<Page, {view: "overview"}>}) {
   const {stats, report, recent, status} = page
   const rate = (value: number) => stats.queries ? (value * 100 / stats.queries).toFixed(1) + "% of queries" : "No traffic yet"
   const since = new Date(status.start_time_ms).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})
-  const {navigate} = useDashboard()
   return <>
     <div className="metrics">
       <article className="card">
@@ -180,7 +179,7 @@ export function Overview({page}: {page: Extract<Page, {view: "overview"}>}) {
     </div>
     {report.enabled ? <Analytics report={report}/> : <div className="card prompt" id="no-stats">
       <div><h2>Hourly statistics are off</h2><p>Keep 24 hours of traffic counts and domain rankings in RAM.</p></div>
-      <button data-view="history" onClick={() => navigate("history")}>Manage history</button>
+      <Link view="history">Manage history</Link>
     </div>}
     <article className="card">
       <div className="row"><h2>Recent queries</h2><Link view="queries">View log</Link></div>

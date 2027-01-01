@@ -10,7 +10,7 @@ use super::Reply;
 
 pub(crate) fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {
     Some(match path {
-        "/" => (
+        "/" | "/queries" | "/filters" | "/dns" | "/clients" | "/history" => (
             "text/html",
             include_bytes!(concat!(env!("OUT_DIR"), "/ui/index.html.gz")),
         ),
@@ -115,6 +115,25 @@ pub(crate) fn serve(
 mod tests {
     use super::*;
     use Encoding::*;
+
+    #[test]
+    fn only_known_native_pages_share_the_sign_in_shell() {
+        let shell = lookup("/").unwrap();
+        assert_eq!(shell.0, "text/html");
+        for path in ["/queries", "/filters", "/dns", "/clients", "/history"] {
+            assert_eq!(lookup(path), Some(shell));
+            assert!(panel(path).is_none());
+        }
+        for path in [
+            "/missing",
+            "/ui.map",
+            "/filters/",
+            "/api/v1/settings",
+            "/control/status",
+        ] {
+            assert!(lookup(path).is_none());
+        }
+    }
 
     #[test]
     fn client_preferences_and_exclusions() {

@@ -1,52 +1,33 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { api, readPage, type Settings, type View } from "./api"
-import { authorize, forgetCredentials, startDashboard, Unauthorized } from "./session"
-import { Dashboard, Icon, time } from "./shared"
+import { authorize, forgetCredentials, logout, startDashboard, Unauthorized } from "./session"
+import { currentView, href, views } from "./navigation"
+import { Dashboard, Icon, Link, time } from "./shared"
 import { Overview, Queries } from "./monitor"
 import { Clients, Filters, History, Resolver } from "./settings"
 import logoOnDark from "./brand/adwardo-velocity-on-dark.svg?inline"
 import logoOnLight from "./brand/adwardo-velocity-on-light.svg?inline"
-
-const views = {
-  overview: ["Overview", "grid"],
-  queries: ["Query log", "list"],
-  filters: ["Filters", "filter"],
-  resolver: ["DNS settings", "dns"],
-  access: ["Clients", "users"],
-  history: ["History", "clock"],
-}
 
 const client = new QueryClient({
   defaultOptions: {queries: {retry: false, networkMode: "always"}},
 })
 const mount = document.getElementById("root")!
 const {login, settingsNotice} = startDashboard(mount)
-const managed = login.kind !== "basic"
+const managed = login.kind === "glinet"
 const root = createRoot(mount)
-
-function signOut() {
-  forgetCredentials()
-  client.clear()
-  if (managed) {
-    root.render(<SessionNotice message={login.signIn}/>)
-    return
-  }
-  root.unmount()
-  location.reload()
-}
-
-window.addEventListener("pageshow", event => {
-  if (event.persisted) signOut()
-})
+const channel = !managed && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("adwardo-session") : null
 
 function Brand({onDark = false}: {onDark?: boolean}) {
   return <img className="brand" src={onDark ? logoOnDark : logoOnLight} alt="Adwardo" width="512" height="120"/>
 }
 
-function SessionNotice({message}: {message: string}) {
-  return <div id="sign-in"><div><Brand/><p className="card" role="status">{message}</p></div></div>
+function SessionNotice({message, retry}: {message: string, retry?: () => void}) {
+  return <div id="sign-in"><div><Brand/><div className="card" role="status">
+    <p>{message}</p>
+    {retry && <button className="link" onClick={retry}>Try again</button>}
+  </div></div></div>
 }
 
 interface Confirmation {
@@ -87,6 +68,7 @@ interface LoginProps {
 function Login({busy, error, submit}: LoginProps) {
   const username = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
+  useEffect(() => { document.title = "Adwardo · Sign in" }, [])
   useEffect(() => {
     if (error) password.current?.focus()
   }, [error])
@@ -106,43 +88,130 @@ function Login({busy, error, submit}: LoginProps) {
         <button className="primary" type="submit" disabled={busy}>Sign in <Icon name="arrow"/></button>
         <p id="login-error" role="alert">{error}</p>
       </form>
-      <div className="privacy"><Icon name="lock"/>Sign-in lasts until you reload or close this tab.</div>
+      <div className="privacy">{location.protocol === "https:" ? <Icon name="lock"/> : "Unencrypted HTTP."}
+        {" "}Sign-in expires after 30 minutes idle or 8 hours total.</div>
     </div>
   </div>
 }
 
 function pageOptions(view: View) {
-  return {queryKey: [view], queryFn: () => readPage(view)}
+  return {queryKey: [view], queryFn: ({signal}: {signal: AbortSignal}) => readPage(view, signal)}
 }
 
-function App() {
-  const [view, setView] = useState<View>("overview")
-  // Only explicit actions may trigger bcrypt or replace a draft.
-  const {data: page, dataUpdatedAt} = useQuery({...pageOptions(view), enabled: false})
+function Session() {
+  // A null message mounts the dashboard, whose first status read checks the cookie.
+  const [message, setMessage] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  function signedOut(reason = "") {
+    forgetCredentials()
+    client.clear()
+    setMessage(reason)
+  }
+
+  useEffect(() => {
+    const receive = () => signedOut("Signed out in another tab.")
+    channel?.addEventListener("message", receive)
+    return () => channel?.removeEventListener("message", receive)
+  }, [])
+
+  async function submit(user: string, password: string) {
+    setBusy(true)
+    setMessage("")
+    startDashboard(mount)
+    try {
+      await authorize(user, password)
+      setMessage(null)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not sign in.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (message === null) return <App signedOut={signedOut}/>
+  if (managed) return <SessionNotice message={login.signIn}/>
+  return <Login busy={busy} error={message} submit={submit}/>
+}
+
+function App({signedOut}: {signedOut: (reason?: string) => void}) {
+  const [view, setView] = useState(() => currentView(managed))
+  // Refetch only on explicit actions. A focus change must never replace a draft.
+  const {data: page, dataUpdatedAt, error, refetch} = useQuery({...pageOptions(view), staleTime: Infinity})
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [locked, setLocked] = useState<"checking" | "failed">()
   const [prompt, setPrompt] = useState<Confirmation>()
   const [notice, setNotice] = useState<{message: string, error: boolean}>()
   const title = useRef<HTMLHeadingElement>(null)
   const message = useRef<HTMLParagraphElement>(null)
+  const entry = useRef<number>(history.state?.adwardo ?? 0)
 
   useEffect(() => {
-    if (!managed) return
-    run(() => show("overview"))
-    // Hide a background tab until the router confirms the login is still current.
-    async function checkSession() {
-      mount.hidden = true
-      if (document.hidden) return
-      try {
-        await api("status")
-      } catch {
-        signOut()
-      } finally {
-        mount.hidden = document.hidden
-      }
+    if (error instanceof Unauthorized) signedOut()
+  }, [error])
+
+  async function signOut() {
+    setBusy(true)
+    try {
+      await logout()
+      channel?.postMessage("logout")
+      signedOut()
+    } catch {
+      signedOut("Could not confirm sign-out. This browser may still be signed in.")
     }
-    document.addEventListener("visibilitychange", checkSession)
-    return () => document.removeEventListener("visibilitychange", checkSession)
+  }
+
+  async function checkSession() {
+    setLocked("checking")
+    if (document.hidden) return
+    try {
+      await api("status")
+      if (!document.hidden) setLocked(undefined)
+    } catch (error) {
+      if (error instanceof Unauthorized) signedOut()
+      else setLocked("failed")
+    }
+  }
+
+  useEffect(() => {
+    if (!page) return
+    const check = () => { void checkSession() }
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) check() }
+    document.addEventListener("visibilitychange", check)
+    window.addEventListener("pageshow", restore)
+    return () => {
+      document.removeEventListener("visibilitychange", check)
+      window.removeEventListener("pageshow", restore)
+    }
+  }, [page])
+
+  const traverse = useEffectEvent((event: PopStateEvent) => {
+    // Following a manually entered panel fragment creates an unnumbered entry.
+    const index = event.state?.adwardo ?? entry.current + 1
+    if (event.state?.adwardo == null) history.replaceState({adwardo: index}, "")
+    const delta = index - entry.current
+    if (delta === 0) return
+    if (busy || prompt || dirty) {
+      history.go(-delta)
+      if (dirty && !busy && !prompt) afterDiscard(() => {
+        setDirty(false)
+        history.go(delta)
+      })
+      return
+    }
+    entry.current = index
+    setView(currentView(managed))
+    setNotice(undefined)
+  })
+
+  useEffect(() => {
+    // Number entries so cancelling Back/Forward can restore the original
+    // entry without losing Forward history. Keep that number across reloads.
+    history.replaceState({adwardo: entry.current}, "")
+    const pop = (event: PopStateEvent) => traverse(event)
+    window.addEventListener("popstate", pop)
+    return () => window.removeEventListener("popstate", pop)
   }, [])
 
   useEffect(() => {
@@ -181,8 +250,7 @@ function App() {
     try {
       await work()
     } catch (error) {
-      if (error instanceof Unauthorized && (managed || page)) return signOut()
-      if (!page) forgetCredentials()
+      if (error instanceof Unauthorized) return signedOut()
       const text = error instanceof Error ? error.message : "Operation failed."
       if (onError) onError(text)
       else notify(text, true)
@@ -191,17 +259,12 @@ function App() {
     }
   }
 
-  async function show(next: View) {
-    await client.fetchQuery(pageOptions(next))
-    setView(next)
-    setDirty(false)
+  if (!page) {
+    if (error && !(error instanceof Unauthorized)) {
+      return <SessionNotice message={error.message} retry={() => void refetch()}/>
+    }
+    return <SessionNotice message={login.loading}/>
   }
-
-  if (!page && managed) return <SessionNotice message={notice?.message ?? login.loading}/>
-  if (!page) return <Login busy={busy} error={notice?.message} submit={(user, password) => run(async () => {
-    authorize(user, password)
-    await show("overview")
-  })}/>
 
   const {protection_enabled: enabled, filtering_enabled, version} = page.status
 
@@ -214,11 +277,19 @@ function App() {
   }
 
   function navigate(next: View) {
-    if (!busy) afterDiscard(() => run(() => show(next)))
+    if (busy || next === view) return
+    afterDiscard(() => run(async () => {
+      await client.fetchQuery(pageOptions(next))
+      history.pushState({adwardo: entry.current + 1}, "", href(next, managed))
+      entry.current++
+      setView(next)
+      setDirty(false)
+    }))
   }
 
   async function refresh(success?: string) {
-    await show(view)
+    await client.fetchQuery(pageOptions(view))
+    setDirty(false)
     if (success) notify(success)
   }
 
@@ -257,13 +328,13 @@ function App() {
 
   function nav(next: View) {
     const [label, icon] = views[next]
-    return <button data-view={next} aria-current={view === next ? "page" : undefined} onClick={() => navigate(next)}>
-      <Icon name={icon}/>{label}
-    </button>
+    return <Link key={next} view={next} current={view}><Icon name={icon}/>{label}</Link>
   }
 
-  return <Dashboard.Provider value={{busy, dirty, setDirty, notify, run, navigate, refresh, clear}}>
-    <div id="app" aria-busy={busy || undefined}>
+  return <Dashboard.Provider value={{panel: managed, busy, dirty, setDirty, notify, run, navigate, refresh, clear}}>
+    {locked && <SessionNotice message={locked === "failed" ? "Could not check your session." : login.loading}
+      retry={locked === "failed" ? () => void checkSession() : undefined}/>}
+    <div id="app" hidden={!!locked} aria-busy={busy || undefined}>
       <aside>
         <Brand onDark/>
         <nav aria-label="Main">
@@ -279,7 +350,7 @@ function App() {
         <footer>
           <div id="version">Adwardo v{version}</div>
           {managed ? <div id="router-session"><Icon name="lock"/>{login.signOut}</div> :
-            <button id="logout" onClick={() => afterDiscard(signOut)}><Icon name="exit-icon"/>Sign out</button>}
+            <button id="logout" disabled={busy} onClick={() => afterDiscard(signOut)}><Icon name="exit-icon"/>Sign out</button>}
         </footer>
       </aside>
       <main>
@@ -292,7 +363,7 @@ function App() {
           </div>
           <div className="group">
             <span id="updated">Updated {time(dataUpdatedAt)}</span>
-            <button id="reload" aria-label="Refresh view" title="Refresh view" onClick={() => navigate(view)}><Icon name="refresh"/></button>
+            <button id="reload" aria-label="Refresh view" title="Refresh view" onClick={() => afterDiscard(() => run(() => refresh()))}><Icon name="refresh"/></button>
             <button id="toggle" onClick={toggle}>{enabled ? "Pause protection" : "Resume protection"}</button>
           </div>
         </header>
@@ -313,4 +384,4 @@ function App() {
   </Dashboard.Provider>
 }
 
-root.render(<QueryClientProvider client={client}><App/></QueryClientProvider>)
+root.render(<QueryClientProvider client={client}><Session/></QueryClientProvider>)

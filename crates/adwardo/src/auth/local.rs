@@ -48,7 +48,7 @@ pub(super) async fn authenticate(
     slots: &Arc<Semaphore>,
     users: &[User],
     headers: &HeaderMap,
-) -> Result<(), StatusCode> {
+) -> Result<usize, StatusCode> {
     let denied = StatusCode::UNAUTHORIZED;
     let header = headers
         .get(AUTHORIZATION)
@@ -62,9 +62,9 @@ pub(super) async fn authenticate(
     let split = credentials.iter().position(|&b| b == b':').ok_or(denied)?;
     let user = users
         .iter()
-        .find(|u| u.name.as_bytes() == &credentials[..split])
+        .position(|u| u.name.as_bytes() == &credentials[..split])
         .ok_or(denied)?;
-    let hash = user.password.clone();
+    let hash = users[user].password.clone();
     let slot = slots
         .clone()
         // A Home Assistant poll sends multiple requests at once. The
@@ -79,5 +79,5 @@ pub(super) async fn authenticate(
     })
     .await
     .unwrap_or(false);
-    verified.then_some(()).ok_or(denied)
+    verified.then_some(user).ok_or(denied)
 }

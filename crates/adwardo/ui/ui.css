@@ -13,16 +13,17 @@ h2 { font-size: 17px; line-height: 1.35; letter-spacing: -.02em; font-weight: 64
 p { color: var(--muted); line-height: 1.6; margin-top: 6px }
 svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
 .symbols { position: absolute; width: 0; height: 0 }
-button, input, select, textarea { font: inherit; border: 1px solid #d5dee3; border-radius: 8px; color: var(--ink); background: white; padding: 9px 12px; min-width: 0 }
-button, select { cursor: pointer; font-weight: 550; font-size: 13px }
-button { display: inline-flex; gap: 8px; align-items: center; justify-content: center; padding: 0 14px; min-height: 38px; white-space: nowrap; transition: background .12s, border-color .12s }
-button:hover { background: #f4f8f8; border-color: #b6c8c8 }
+a[data-view] { text-decoration: none }
+a[data-view], button, input, select, textarea { font: inherit; border: 1px solid #d5dee3; border-radius: 8px; color: var(--ink); background: white; padding: 9px 12px; min-width: 0 }
+a[data-view], button, select { cursor: pointer; font-weight: 550; font-size: 13px }
+a[data-view], button { display: inline-flex; gap: 8px; align-items: center; justify-content: center; padding: 0 14px; min-height: 38px; white-space: nowrap; transition: background .12s, border-color .12s }
+a[data-view]:hover, button:hover { background: #f4f8f8; border-color: #b6c8c8 }
 button:disabled, textarea:disabled { opacity: .6; cursor: default }
 :focus-visible { outline: 3px solid #56b5de; outline-offset: 3px }
 h1:focus { outline: none }
 .primary { background: var(--green); color: white; border-color: transparent }
 .primary:hover { background: #00614e; border-color: transparent }
-.link { padding: 0 2px; min-height: 30px; background: none; border: none; color: var(--green) }
+a.link, .link { padding: 0 2px; min-height: 30px; background: none; border: none; color: var(--green) }
 .link svg, .privacy svg { width: 16px; height: 16px }
 .danger, #login-error, #message.error { color: #b73723 }
 #message { color: #006049; background: #ddf5eb; border-radius: 9px; padding: 12px 16px; margin: 0 0 20px }
@@ -39,9 +40,9 @@ h1:focus { outline: none }
 .privacy { display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--muted); font-size: 12px }
 aside { background: var(--nav); color: white; width: 216px; position: fixed; inset: 0 auto 0 0; display: flex; flex-direction: column; padding: 29px 16px 21px; overflow: auto }
 aside .brand { width: 154px; margin: 0 9px 12px }
-aside button { gap: 13px; font-size: 14px; padding: 0 13px; color: #bfcfd5; font-weight: 480; width: 100%; justify-content: flex-start; background: none; border: none; min-height: 42px; margin: 2px 0 }
-aside button:hover { color: white; background: #203841 }
-aside button[aria-current] { color: #90f4d6; background: #1b433f; font-weight: 600 }
+aside a[data-view], aside button { gap: 13px; font-size: 14px; padding: 0 13px; color: #bfcfd5; font-weight: 480; width: 100%; justify-content: flex-start; background: none; border: none; min-height: 42px; margin: 2px 0 }
+aside a[data-view]:hover, aside button:hover { color: white; background: #203841 }
+aside a[aria-current] { color: #90f4d6; background: #1b433f; font-weight: 600 }
 nav small { font-size: 10px; color: #96acb5; font-weight: 620; text-transform: uppercase; letter-spacing: .13em; display: block; padding: 30px 13px 10px }
 footer { margin-top: auto; padding-top: 38px }
 #version { font-size: 12px; color: #9eb4bc; border-top: 1px solid #30434a; padding: 18px 13px 4px }
@@ -140,12 +141,12 @@ output { display: block; margin-top: 16px; font-weight: 600 }
   nav { grid-row: 2; grid-column: 1/-1; display: flex; gap: 5px; overflow-x: auto; padding: 5px; margin: -5px }
   nav small, #version { display: none }
   footer { padding: 0 }
-  aside button { width: auto; min-height: 36px; gap: 7px; font-size: 13px; padding: 0 10px; flex: none }
+  aside a[data-view], aside button { width: auto; min-height: 36px; gap: 7px; font-size: 13px; padding: 0 10px; flex: none }
   main { margin: 0; padding-top: 24px }
 }
 @media (max-width: 750px) {
   nav { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px }
-  nav button { justify-content: center; margin: 0 }
+  nav a[data-view] { justify-content: center; margin: 0 }
   h1 { font-size: 24px }
   main { padding: 22px 15px }
   header { margin-bottom: 18px }
@@ -177,8 +178,8 @@ output { display: block; margin-top: 16px; font-weight: 600 }
 }
 @media (max-width: 480px) {
   aside { padding: 12px }
-  nav button { padding: 0; font-size: 12px }
-  nav button svg { display: none }
+  nav a[data-view] { padding: 0; font-size: 12px }
+  nav a[data-view] svg { display: none }
   .privacy { text-align: center }
   #chart svg { font-size: 19px }
   #analytics .row { gap: 6px }
