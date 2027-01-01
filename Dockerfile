@@ -31,7 +31,7 @@ LABEL org.opencontainers.image.title="Adwardo" \
     org.opencontainers.image.documentation="https://github.com/adwardo-dns/adwardo#docker-compose" \
     org.opencontainers.image.source="https://github.com/adwardo-dns/adwardo" \
     org.opencontainers.image.licenses="MIT"
-LABEL org.opencontainers.image.version="0.0.0"
+LABEL org.opencontainers.image.version="0.1.0"
 
 USER 65532:65532
 
