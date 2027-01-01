@@ -4,7 +4,7 @@ resolver = "3"
 
 [workspace.package]
 repository = "https://github.com/adwardo-dns/adwardo"
-version = "0.0.0"
+version = "0.1.0"
 
 [profile.bench]
 lto = "thin"
