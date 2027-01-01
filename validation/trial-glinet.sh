@@ -30,7 +30,7 @@ done
 
 wait_for() {
     attempt=0
-    until grep -q "^$1" events; do
+    until grep -Fq "event=\"$1\"" events; do
         kill -0 "$pid"
         attempt=$((attempt + 1))
         test "$attempt" -le 15
@@ -74,7 +74,9 @@ YAML
     pid=$!
     wait_for ready
     test "$(cat "/proc/$pid/comm")" = AdGuardHome
-    grep -q '127.0.0.1:32053' events
+    # Confirm the loopback bind directly. Service logs must omit addresses.
+    grep -qi '0100007F:7D35 ' /proc/net/udp
+    if grep -Fq '127.0.0.1:32053' events; then exit 1; fi
     probe 192.0.2.77
     for route in /control/stats /control/stats_info / /ui.js /ui.css /api/v1/status /api/v1/settings \
         /control/adwardo/ /control/adwardo/api/v1/settings; do
@@ -84,7 +86,7 @@ YAML
     done
     echo '{' > config.yaml
     kill -HUP "$pid"
-    wait_for 'reload failed'
+    wait_for reload_failed
     probe 192.0.2.77
     sed 's/192\.0\.2\.77/192.0.2.78/' good.yaml > config.yaml
     kill -HUP "$pid"
@@ -102,7 +104,7 @@ YAML
     echo 'adwardo: {unknown: true}' >> config.yaml
     : > events
     kill -HUP "$pid"
-    wait_for 'reload failed'
+    wait_for reload_failed
     probe 192.0.2.79
     cp previous.yaml config.yaml
     : > events

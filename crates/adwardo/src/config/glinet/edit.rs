@@ -11,11 +11,11 @@ use super::{Subscription, decode, project};
 use crate::config::{
     Client, Config, EditError, List, MAX_CONFIG, Paths, Platform, editor, persistence, read,
 };
-use EditError::{Conflict, Invalid, Storage};
+use EditError::{Conflict, Invalid};
 use editor::Changes;
 
 pub fn settings(paths: &Paths, expected: Digest, clients: bool) -> Result<Bytes, EditError> {
-    let raw = read(&paths.config).map_err(|_| Storage)?;
+    let raw = read(&paths.config).map_err(EditError::storage)?;
     if persistence::revision(&raw).as_ref() != expected.as_ref() {
         return Err(Conflict);
     }

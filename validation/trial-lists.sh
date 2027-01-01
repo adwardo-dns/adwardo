@@ -48,7 +48,7 @@ rules() {
 }
 wait_for() {
     tries=0
-    while ! grep -q "^$1" "$2"; do
+    while ! grep -Fq "event=\"$1\"" "$2"; do
         kill -0 "$3" || { cat "$2" >&2; exit 1; }
         tries=$((tries+1))
         test "$tries" -le 10
@@ -72,7 +72,7 @@ grep -E '^(VmRSS|VmHWM):' "/proc/$pid/status"
 rules changed
 kill -HUP "$pid"
 queries=0
-while ! grep -q '^reloaded' "$trial/service.log"; do
+while ! grep -q 'event="reloaded"' "$trial/service.log"; do
     query live.test +notcp 192.0.2.55 >/dev/null
     queries=$((queries+1))
     test "$queries" -lt 1000

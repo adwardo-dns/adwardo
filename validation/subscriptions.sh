@@ -45,14 +45,14 @@ finish() {
 
 start() {
     : >"$log"
-    /adwardo 3>&- 2>>"$log" &
+    ADWARDO_LOG_LEVEL=debug /adwardo 3>&- 2>>"$log" &
     pid=$!
     trap 'cat "$log" >&2; kill "$pid" 2>/dev/null || true' EXIT
 }
 
 wait_for() {
     attempts=0
-    until grep -q "^$1" "$log"; do
+    until grep -Fq "event=\"$1\"" "$log"; do
         kill -0 "$pid"
         attempts=$((attempts+1))
         test "$attempts" -le 400
@@ -119,8 +119,9 @@ if test "$1" = subscription-tmpfs; then
     grep -qi 'No space left' /dev/shm/fill.log
     head -c 65536 "$next" >&3 || true
     finish
-    wait_for 'reload failed'
-    grep -qi 'No space left' "$log"
+    wait_for reload_failed
+    grep -q 'reason="disk_full"' "$log"
+    test "$(grep -c 'event="reload_failed"' "$log")" -eq 1
     : >/tmp/fill
     query sentinel.test
     test "$(ls -1 "$cache" | wc -l)" -eq 2
@@ -135,7 +136,7 @@ finish
 start
 wait_for ready
 query sentinel.test
-wait_for 'reload failed'
+wait_for filter_refresh_failed
 test "$(ls -1 "$cache" | wc -l)" -eq 2
 test "$(measure write_bytes io)" -eq 0
 echo "ok  offline recovery after SIGKILL removed the orphan, restart_bytes=0"
@@ -149,7 +150,7 @@ wait_for ready
 query sentinel.test
 printf 'HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n' >&3
 finish
-wait_for 'subscriptions unchanged'
+wait_for filter_unchanged
 grep -qi 'if-none-match: "test"' /dev/shm/request
 test "$(measure write_bytes io)" -eq 0
 echo "ok  DNS available during startup check, startup_304_bytes=0"

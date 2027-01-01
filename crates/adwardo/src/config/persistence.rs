@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::auth::local::PASSWORD_BYTES;
+use crate::logging::Failure;
 use base64::prelude::*;
 use granit_parser::{Event, Parser};
 use ring::digest::{self, Digest, SHA256};
@@ -35,24 +36,30 @@ pub(super) fn publish(
     previous: Option<(Platform, Digest)>,
 ) -> Result<(), EditError> {
     let dir = directory(path);
-    let lock = File::open(dir).map_err(|_| EditError::Storage)?;
+    let lock = File::open(dir).map_err(EditError::io("open_directory"))?;
     lock.try_lock().map_err(|_| EditError::Conflict)?;
-    let mut temp = NamedTempFile::new_in(dir).map_err(|_| EditError::Storage)?;
+    let mut temp = NamedTempFile::new_in(dir).map_err(EditError::io("create_temp"))?;
     temp.write_all(text.as_bytes())
-        .and_then(|_| temp.as_file().sync_all())
-        .map_err(|_| EditError::Storage)?;
+        .map_err(EditError::io("write_config"))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(EditError::io("sync_config"))?;
     // Recheck after the potentially slow write, while holding the directory lock.
     if let Some((platform, expected)) = previous {
         current_file(platform, path, expected)?;
-        temp.persist(path).map_err(|_| EditError::Storage)?;
+        temp.persist(path)
     } else {
         temp.persist_noclobber(path)
-            .map_err(|_| EditError::Storage)?;
     }
+    .map_err(|e| EditError::Failed(Failure::io("publish_config", &e.error)))?;
     // A rename has committed. Keep DNS consistent with the visible file even
     // if directory durability cannot be confirmed.
-    if lock.sync_all().is_err() {
-        eprintln!("configuration saved, directory sync failed");
+    if let Err(error) = lock.sync_all() {
+        if tracing::dispatcher::has_been_set() {
+            Failure::io("sync_config_directory", &error).published();
+        } else {
+            eprintln!("configuration saved, directory sync failed");
+        }
     }
     Ok(())
 }
@@ -85,8 +92,9 @@ pub fn import(paths: &Paths, source: &Path, allow_partial: bool) -> crate::Resul
 }
 
 fn create(path: &Path, text: &str) -> crate::Result<()> {
-    publish(path, text, None)
-        .map_err(|_| "cannot create Adwardo.yaml without overwriting an existing file")?;
+    publish(path, text, None).map_err(|e| {
+        e.diagnostic("cannot create Adwardo.yaml without overwriting an existing file")
+    })?;
     Ok(())
 }
 
@@ -109,7 +117,7 @@ pub fn first_run(paths: &Paths) -> crate::Result<PathBuf> {
     let path = paths.work.join(PASSWORD_FILE);
     // Publish the login first so a crash cannot leave an inaccessible dashboard.
     publish(&path, &format!("{password}\n"), None)
-        .map_err(|_| "cannot create initial-password, check for an existing file or unwritable work directory")?;
+        .map_err(|e| e.diagnostic("cannot create initial-password, check for an existing file or unwritable work directory"))?;
     if let Err(error) = create(&paths.config, &raw) {
         let _ = std::fs::remove_file(&path);
         return Err(error);
@@ -198,6 +206,39 @@ pub enum EditError {
     Conflict,
     ReadOnly,
     Storage,
+    Failed(Failure),
+    // A validated edit can still fail while loading a requested filter.
+    // Keep the existing 400 response for these requests.
+    Rejected(Failure),
+}
+
+impl EditError {
+    pub(super) fn io(stage: &'static str) -> impl FnOnce(std::io::Error) -> Self {
+        move |e| Self::Failed(Failure::io(stage, &e))
+    }
+
+    pub fn rejected(stage: &'static str, error: crate::Error) -> Self {
+        Failure::identify(stage, error.as_ref()).map_or(Self::Invalid, Self::Rejected)
+    }
+
+    pub fn storage(error: crate::Error) -> Self {
+        Self::Failed(Failure::at("storage", error.as_ref()))
+    }
+
+    pub fn failure(&self) -> Option<Failure> {
+        match self {
+            Self::Failed(failure) | Self::Rejected(failure) => Some(*failure),
+            Self::Storage => Some(Failure::new("management", "internal_error")),
+            Self::Invalid | Self::ReadOnly | Self::Conflict => None,
+        }
+    }
+
+    fn diagnostic(self, message: &'static str) -> crate::Error {
+        match self.failure() {
+            Some(failure) => failure.diagnostic(message),
+            None => message.into(),
+        }
+    }
 }
 
 pub struct AccessChange {

@@ -57,10 +57,10 @@ start_server() {
     timer=$!
     trap 'cat /dev/shm/service.log >&2; if test -s /dev/shm/pid; then kill "$(cat /dev/shm/pid)" 2>/dev/null || true; fi' EXIT
     for i in $(seq 1 50); do
-        if grep -q '^ready' /dev/shm/service.log; then break; fi
+        if grep -q 'event="ready"' /dev/shm/service.log; then break; fi
         sleep 0.1
     done
-    grep -q '^ready' /dev/shm/service.log
+    grep -q 'event="ready"' /dev/shm/service.log
     pid=$(cat /dev/shm/pid)
 }
 

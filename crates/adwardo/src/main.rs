@@ -5,6 +5,7 @@ mod auth;
 mod config;
 mod control;
 mod history;
+mod logging;
 mod manage;
 mod vendors;
 
@@ -26,8 +27,10 @@ use tokio::task::JoinSet;
 
 use config::{Paths, Prepared};
 use control::Control;
+use logging::Failure;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Result<T> = std::result::Result<T, Error>;
 
 const HELP: &str = "\
 adwardo [options]
@@ -52,7 +55,11 @@ SIGHUP reloads lists and DNS settings. SIGINT and SIGTERM stop the server.";
 
 fn main() -> ExitCode {
     if let Err(e) = start() {
-        eprintln!("adwardo: {e}");
+        if tracing::dispatcher::has_been_set() {
+            Failure::fatal(e.as_ref());
+        } else {
+            eprintln!("adwardo: {e}");
+        }
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -128,6 +135,9 @@ fn start() -> Result<()> {
     if import.is_some() && config.is_some() {
         return Err("--import-config cannot be combined with --config".into());
     }
+    if !init && !check && import.is_none() {
+        logging::init();
+    }
     let automatic = platform == Platform::Native && config.is_none();
     let (paths, _scratch_guard) = platform.paths(work, config, scratch)?;
     if init {
@@ -182,12 +192,9 @@ fn start() -> Result<()> {
         return Ok(());
     }
     if automatic && config::missing(&paths.config) {
-        let password_file = config::first_run(&paths)?;
-        eprintln!(
-            "Created {}. Save the admin password from {} and remove the password file.",
-            paths.config.display(),
-            password_file.display()
-        );
+        config::first_run(&paths).map_err(|e| Failure::context("first_run", e))?;
+        tracing::info!(target: "adwardo", event = "first_run",
+            "Created Adwardo.yaml. Save the admin password from initial-password in the work directory and remove the password file.");
     }
     let initial = config::prepare(&paths, None)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -285,9 +292,13 @@ async fn run(paths: Paths, mut initial: Prepared) -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let hangup = signal(SignalKind::hangup())?;
     let stats = Arc::new(Stats::default());
-    let resolver = build_resolver(&initial, &stats).await?;
+    let resolver = build_resolver(&initial, &stats)
+        .await
+        .map_err(|e| Failure::context("resolver", e))?;
     let active = Arc::new(RwLock::new(resolver));
-    let server = Server::bind(&initial.bind.dns, 128).await?;
+    let server = Server::bind(&initial.bind.dns, 128)
+        .await
+        .map_err(|e| Failure::context("dns_bind", e.into()))?;
     let (tx, edits) = mpsc::channel(1);
     let control = Arc::new(Control::new(
         initial.bind.clone(),
@@ -299,7 +310,11 @@ async fn run(paths: Paths, mut initial: Prepared) -> Result<()> {
     let (stop, shutdown) = watch::channel(false);
     let mut tasks = JoinSet::new();
     let listener = match control.bind.http {
-        Some(address) => Some(TcpListener::bind(address).await?),
+        Some(address) => Some(
+            TcpListener::bind(address)
+                .await
+                .map_err(|e| Failure::context("http_bind", e.into()))?,
+        ),
         None => None,
     };
     initial.commit().await?;
@@ -307,21 +322,29 @@ async fn run(paths: Paths, mut initial: Prepared) -> Result<()> {
         tasks.spawn(control.clone().serve(listener, shutdown.clone()));
     }
     tasks.spawn(server.serve(active.clone(), shutdown));
-    eprintln!("ready: UDP and TCP on {:?}", control.bind.dns);
+    tracing::info!(target: "adwardo", event = "ready", listeners = control.bind.dns.len(),
+        dashboard = control.bind.http.is_some(), "DNS service ready");
 
     tokio::select! {
         _ = interrupt.recv() => {},
         _ = terminate.recv() => {},
         _ = reloads(hangup, paths, active, initial, control, edits) => {},
         Some(result) = tasks.join_next() => {
-            result??;
-            return Err("server stopped unexpectedly".into());
+            let error = match result {
+                Ok(Ok(())) => Failure::new("serve", "unexpected_exit"),
+                Ok(Err(err)) => Failure::io("serve", &err),
+                Err(_) => Failure::new("serve", "task_failed"),
+            };
+            return Err(error.diagnostic("server stopped unexpectedly"));
         }
     }
     stop.send_replace(true);
     while let Some(result) = tasks.join_next().await {
-        result??;
+        result
+            .map_err(|e| Failure::context("serve", e.into()))?
+            .map_err(|e| Failure::context("serve", e.into()))?;
     }
+    tracing::info!(target: "adwardo", event = "shutdown", "DNS service stopped");
     Ok(())
 }
 
@@ -394,7 +417,7 @@ async fn reloads(
         }
         // Serve verified cached lists while the first check runs, even if it fails.
         let startup = std::mem::take(&mut startup_refresh);
-        let manual = !startup
+        let sighup = !startup
             && tokio::select! {
                 _ = expire.tick(), if current.policy.history.is_some() => {
                     if let Some(history) = &current.policy.history {
@@ -420,7 +443,7 @@ async fn reloads(
         let previous = current.clone();
         let reload = async {
             let mut next = tokio::task::spawn_blocking(move || {
-                if manual {
+                if sighup {
                     config::prepare(&paths, Some(&previous))
                 } else {
                     previous.refresh(startup)
@@ -432,18 +455,25 @@ async fn reloads(
                 current = Arc::new(next);
                 return Ok(false);
             }
-            let resolver = build_resolver(&next, &control.stats).await?;
+            let resolver = build_resolver(&next, &control.stats)
+                .await
+                .map_err(|e| Failure::context("resolver", e))?;
             next.commit().await?;
             publish(&active, &control, &mut retired, resolver, &next);
             current = Arc::new(next);
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(true)
+            Ok::<_, Error>(current.lists_changed)
         }
         .await;
         last_refresh = tokio::time::Instant::now();
+        let trigger = if startup { "startup" } else { "scheduled" };
         match reload {
-            Ok(true) => eprintln!("reloaded"),
-            Ok(false) => eprintln!("subscriptions unchanged"),
-            Err(e) => eprintln!("reload failed, keeping previous configuration: {e}"),
+            Ok(_) if sighup => tracing::info!(target: "adwardo", event = "reloaded",
+                trigger = "sighup", "Configuration reloaded"),
+            Ok(changed) => logging::refreshed(trigger, changed),
+            Err(e) if sighup => Failure::identify("reload", e.as_ref())
+                .unwrap_or_else(|| Failure::new("configuration", "invalid_configuration"))
+                .reload(),
+            Err(e) => Failure::at("subscription", e.as_ref()).refresh(trigger),
         }
     }
 }

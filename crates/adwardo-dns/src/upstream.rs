@@ -264,7 +264,14 @@ fn listener_check() -> impl Fn(SocketAddr, SocketAddr) -> bool {
     // Only a same-port wildcard needs interface addresses. Refresh them on each reload.
     let interfaces = LazyCell::new(|| {
         if_addrs::get_if_addrs().unwrap_or_else(|err| {
-            eprintln!("warning: cannot check local interface addresses for upstream loops ({err})");
+            if tracing::dispatcher::has_been_set() {
+                tracing::warn!(target: "adwardo", event = "interface_check_failed",
+                    "Cannot check local interface addresses for upstream loops");
+            } else {
+                eprintln!(
+                    "warning: cannot check local interface addresses for upstream loops ({err})"
+                );
+            }
             Vec::new()
         })
     });

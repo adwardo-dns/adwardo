@@ -18,6 +18,7 @@ adwardo-filter = { path = "../adwardo-filter" }
 ipnet = "2"
 if-addrs = { version = "0.16", features = ["link-local"] }
 socket2 = "0.6"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]

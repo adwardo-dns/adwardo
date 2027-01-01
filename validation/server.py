@@ -241,13 +241,14 @@ class Server:
                 use_private_ptr_resolvers=False, cache_enabled=True)
             self.config["filtering"]["filters_update_interval"] = 0
         self.events = queue.Queue()
-        self.tail = collections.deque(maxlen=6)
+        self.tail = collections.deque(maxlen=32)
 
     def read_log(self):
         for line in self.process.stderr:
             self.tail.append(line.rstrip())
-            event = re.search(r"\b(reload failed|reloaded|ready)\b", line.lower())
-            if event:
+            event = re.search(r'\bevent="([a-z_]+)"', line)
+            if event and (event[1] in ("ready", "reloaded", "reload_failed")
+                          or 'trigger="startup"' in line and event[1].startswith("filter_")):
                 self.events.put(event[1])
         self.events.put("EOF")
 
@@ -276,7 +277,7 @@ class Server:
     def reload(self, invalid=False, *, malformed=False):
         self.path.write_text("{" if malformed else json.dumps(self.config))
         self.process.send_signal(signal.SIGHUP)
-        self.wait("reload failed" if invalid or malformed else "reloaded")
+        self.wait("reload_failed" if invalid or malformed else "reloaded")
 
     def exchange(self, packet, stream=False, ipv6=False):
         if stream:
@@ -296,7 +297,7 @@ class Server:
 
 @contextlib.contextmanager
 def running(args, policy=None, *, persistent=(), responses=None, filtering=None, blocks=(), allow=None,
-            configure=None, import_native=False, glinet=False):
+            configure=None, import_native=False, glinet=False, log_level="info"):
     with tempfile.TemporaryDirectory(prefix="adwardo-") as directory, \
             sockets() as (tcp, udp), sockets() as (tcp_alt, udp_alt), \
             concurrent.futures.ThreadPoolExecutor(3) as workers, \
@@ -346,6 +347,7 @@ def running(args, policy=None, *, persistent=(), responses=None, filtering=None,
         if args.reference:
             cmd.append("--no-check-update")
         with subprocess.Popen(cmd, cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              env=dict(os.environ, ADWARDO_LOG_LEVEL=log_level),
                               text=True, errors="replace") as process:
             server.process = process
             upstream = workers.submit(serve, tcp, udp, server.seen, stop, ADDRESS, responses)
@@ -495,7 +497,9 @@ def tests(server):
     allow.write_text("! no valid rules\n")
     server.path.write_text(json.dumps(server.config))
     server.process.send_signal(signal.SIGHUP)
-    server.wait("reload failed")
+    server.wait("reload_failed")
+    check(all(field in server.tail[-1] for field in ('trigger="sighup"', 'filter_id=2 ',
+              'reason="no_usable_rules"', 'retained_previous=true')), "reload cause or retention missing")
     ask("allowed.test", None, NXDOMAIN, via=())
     ask("unpublished.test")
     allow.write_text("||safe.test^\n")
@@ -511,8 +515,8 @@ def tests(server):
     ask("ad1.r255.test", None, NXDOMAIN, via=(), stream=True)
     server.list.write_text("/^x[ab]{0,500}z$/\n" * 1024)
     server.process.send_signal(signal.SIGHUP)
-    server.wait("reload failed")
-    check(any("regular expression memory" in line for line in server.tail), "wrong refusal reason")
+    server.wait("reload_failed")
+    check('reason="regex_memory_limit"' in server.tail[-1], "wrong refusal reason")
     ask("ad2.r255.test", None, NXDOMAIN, via=())
     ask("xz")
     server.list.write_text("||allowed.test^\n")
@@ -550,7 +554,7 @@ def tests(server):
     desk["ids"].append("127.0.0.1/32")
     server.path.write_text(json.dumps(server.config))
     server.process.send_signal(signal.SIGHUP)
-    server.wait("reload failed")
+    server.wait("reload_failed")
     ask("by-tag.test", None, NXDOMAIN, via=())
     desk["ids"].pop()
     desk["use_global_settings"] = False
@@ -597,7 +601,7 @@ def tests(server):
         desk["upstreams"] = [bad]
         server.path.write_text(json.dumps(server.config))
         server.process.send_signal(signal.SIGHUP)
-        server.wait("reload failed")
+        server.wait("reload_failed")
         ask("from-cache.test", ALT, via=())
         ask(f"retained{index}.test", ALT, via=("alternate udp",))
     desk["upstreams"] = [f"[/lab.test/]resolver.endpoint.test:{server.alternate.split(':')[1]}"]
@@ -754,7 +758,7 @@ def access_api(args, *, importer=None):
             check(call(path=native) == changed, "native view missed AGH edit")
             call("PUT", initial, path=native)
             check(call() == initial, "AGH view missed native edit")
-            switch("invalid", "reload failed")
+            switch("invalid", "reload_failed")
             check(call() == initial, "invalid reload disabled compatibility")
             # Disable the route while an authenticated request is waiting for its body.
             body = json.dumps(changed).encode()
@@ -828,7 +832,7 @@ def access_api(args, *, importer=None):
                                   stderr=subprocess.PIPE, text=True) as process:
                 try:
                     pending = select.select([process.stderr], [], [], 5)[0]
-                    check(pending and process.stderr.readline().startswith("ready"), "restart failed")
+                    check(pending and 'event="ready"' in process.stderr.readline(), "restart failed")
                     check(call(path=native) == changed, "restart lost access policy")
                     check(call(path="/api/v1/status")["agh_api"] == (not args.reference),
                           "restart or import unexpectedly changed compatibility")
@@ -1135,7 +1139,7 @@ def query_type_reload(args):
         dns.update(aaaa_disabled=False, refuse_any="invalid")
         server.path.write_text(json.dumps(server.config))
         server.process.send_signal(signal.SIGHUP)
-        server.wait("reload failed")
+        server.wait("reload_failed")
         check_queries(True)
         dns.update(refuse_any=True)
         server.reload()
@@ -1230,7 +1234,7 @@ def access_reload(server):
         dns["blocked_hosts"] = ["/unfinished"]
         server.path.write_text(json.dumps(server.config))
         server.process.send_signal(signal.SIGHUP)
-        server.wait("reload failed")
+        server.wait("reload_failed")
         check_policy(True)
         server.config["filtering"]["protection_enabled"] = False
         dns["blocked_hosts"] = ["access.test"]

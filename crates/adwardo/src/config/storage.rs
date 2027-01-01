@@ -9,7 +9,7 @@ use std::path::Path;
 use adwardo_filter::{Engine, ListChecker, ListKind, ListReport, estimated_memory};
 use rustix::fs::{Access, access};
 
-use crate::Result;
+use crate::{Result, logging::Failure};
 
 #[cfg(any(test, target_os = "linux"))]
 const MIB: u64 = 1 << 20;
@@ -214,7 +214,7 @@ impl<'a> Plan<'a> {
                 }
                 Pending::Stored(file) => engine.install_file(id, kind, file),
             }
-            .map_err(|e| format!("filter {id} ({e})"))?;
+            .map_err(|e| Failure::filter(id, "install_filter", e.into()))?;
         }
         Ok(engine)
     }
@@ -268,15 +268,17 @@ impl Space {
     fn reserve_file(&mut self, bytes: u64) -> Result<()> {
         let file = bytes.div_ceil(self.block) * self.block;
         if file > self.scratch {
-            return Err(format!(
-                "insufficient scratch space (need {file} bytes, {} available)",
-                self.scratch
-            )
-            .into());
+            return Err(
+                Failure::new("storage_check", "disk_full").diagnostic(format!(
+                    "insufficient scratch space (need {file} bytes, {} available)",
+                    self.scratch
+                )),
+            );
         }
         let backing = if self.tmpfs { file } else { 0 };
         if backing > self.ram {
-            return Err("insufficient RAM for tmpfs backing file".into());
+            return Err(Failure::new("storage_check", "insufficient_memory")
+                .diagnostic("insufficient RAM for tmpfs backing file"));
         }
         self.scratch -= file;
         self.ram -= backing;
@@ -293,11 +295,12 @@ impl Space {
 
     fn reserve_ram(&mut self, ram: u64) -> Result<()> {
         if ram > self.ram {
-            return Err(format!(
-                "insufficient RAM (estimated {ram} bytes, {} available)",
-                self.ram
-            )
-            .into());
+            return Err(
+                Failure::new("storage_check", "insufficient_memory").diagnostic(format!(
+                    "insufficient RAM (estimated {ram} bytes, {} available)",
+                    self.ram
+                )),
+            );
         }
         self.ram -= ram;
         Ok(())

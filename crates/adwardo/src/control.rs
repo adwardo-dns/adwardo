@@ -100,7 +100,7 @@ impl Control {
         submitted.notify_one();
         match done.await {
             Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(EditError::Invalid)) => {
+            Ok(Err(EditError::Invalid | EditError::Rejected(_))) => {
                 Err((StatusCode::BAD_REQUEST, "invalid request or settings"))
             }
             Ok(Err(EditError::ReadOnly)) => Err((

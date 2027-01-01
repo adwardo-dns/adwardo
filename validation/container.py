@@ -35,7 +35,7 @@ def run():
         port = dns_socket.getsockname()[1]
         web = web_socket.getsockname()[1]
     env = dict(os.environ, ADWARDO_DNS_IP=HOST, ADWARDO_DNS_PORT=str(port),
-               ADWARDO_HTTP_PORT=str(web))
+               ADWARDO_HTTP_PORT=str(web), ADWARDO_LOG_LEVEL="debug")
     env.pop("ADWARDO_UPSTREAM", None)
 
     def compose(*args):
@@ -119,7 +119,11 @@ def run():
         files = data_files(container)
         secret = adwardo("--show-initial-password").strip()
         check(secret == files["data/initial-password"].strip(), "wrong first-run password")
-        check(len(secret) == 24 and secret not in compose("logs", "adwardo")
+        logs = compose("logs", "--no-color", "adwardo")
+        check("ADWARDO_LOG_LEVEL=debug" in info["Config"]["Env"]
+              and logs.count(b'event="first_run"') == 1 and logs.count(b'event="ready"') == 1
+              and b"initial-password" in logs and b"\x1b" not in logs, "missing or colored service events")
+        check(len(secret) == 24 and secret not in logs
               and secret not in files["data/Adwardo.yaml"], "password handling")
         auth = "Basic " + base64.b64encode(b"admin:" + secret).decode()
         settings = api(auth)
@@ -134,7 +138,9 @@ def run():
         saved = data_files(container)["data/Adwardo.yaml"]
         adwardo("--remove-initial-password")
         env["ADWARDO_UPSTREAM"] = "invalid-after-first-run"
+        env["ADWARDO_LOG_LEVEL"] = "error"
         container, _ = start()
+        check(not compose("logs", "--no-color", "adwardo"), "error-only logging produced output")
         files = data_files(container)
         check("data/initial-password" not in files, "password file still present")
         check(files["data/Adwardo.yaml"] == saved, "configuration changed")

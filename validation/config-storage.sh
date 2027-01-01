@@ -53,10 +53,10 @@ test "$(stat -c %a Adwardo.yaml)" = 600
 /adwardo 2>/dev/shm/service.log &
 pid=$!
 for i in $(seq 1 50); do
-    if grep -q '^ready' /dev/shm/service.log; then break; fi
+    if grep -q 'event="ready"' /dev/shm/service.log; then break; fi
     sleep 0.1
 done
-grep -q '^ready' /dev/shm/service.log || { cat /dev/shm/service.log; exit 1; }
+grep -q 'event="ready"' /dev/shm/service.log || { cat /dev/shm/service.log; exit 1; }
 
 request() {
     endpoint=$2
@@ -136,6 +136,8 @@ if test "$1" = tmpfs; then
     history_patch 1024 500
     settings_patch "$rename" 500
     settings_patch "$profile}" 500
+    test "$(grep -c 'event="settings_save_failed"' /dev/shm/service.log)" -eq 4
+    test "$(grep -c 'reason="disk_full".*retained_previous=true' /dev/shm/service.log)" -eq 4
     native GET clients 200
     grep -Fq '"clients":[]' /dev/shm/reply
     native GET settings 200

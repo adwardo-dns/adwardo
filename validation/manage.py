@@ -24,6 +24,65 @@ from server import (ADDRESS, ALT, FIXTURE_AUTH, FIXTURE_HASH, HOST, NXDOMAIN, OL
                     request, running, sockets, verify)
 
 
+def service_logs(binary):
+    # The occupied port makes startup fail after validation, without a readiness race.
+    with tempfile.TemporaryDirectory(prefix="adwardo-private-") as directory, sockets() as (dns, _):
+        work = Path(directory)
+        path = work / "private-path\nforged"
+        config = dict(dns=dict(port=dns.getsockname()[1], upstream_dns=["127.0.0.1:1"]),
+                      user_rules=["||private.test^", "||private.test^$unknown"])
+        path.write_text(json.dumps(config))
+        command = [binary.resolve(), "-w", work, "-c", path]
+        env = dict(os.environ, ADWARDO_LOG_LEVEL="private\nforged")
+        for flags in (["--help"], ["--version"], ["--check-config"]):
+            result = subprocess.run(command + flags, env=env, capture_output=True, timeout=5)
+            check(result.returncode == 0 and result.stdout and b"event=" not in result.stderr,
+                  "service logging affected standalone output")
+        for level in ("error", "warn", "info", "debug", None, "private\nforged"):
+            if level is None:
+                env.pop("ADWARDO_LOG_LEVEL")
+            else:
+                env["ADWARDO_LOG_LEVEL"] = level
+            result = subprocess.run(command, env=env, capture_output=True, timeout=5, text=True)
+            events = re.findall(r'event="(\w+)"', result.stderr)
+            expected = ["listener_failed"]
+            if level != "error":
+                expected.insert(0, "rules_skipped")
+            if level and "private" in level:
+                expected.insert(0, "invalid_log_level")
+            check(result.returncode == 1 and not result.stdout and events == expected
+                  and len(result.stderr.splitlines()) == len(expected)
+                  and 'stage="dns_bind" reason="address_in_use"' in result.stderr
+                  and "private" not in result.stderr and "forged" not in result.stderr,
+                  "listener failure, level filtering or redaction failed")
+    def compatible(server):
+        configure(server)
+        server.config["http"]["agh_api"] = True
+        server.list = server.list.rename(server.list.with_name("private-path\nforged"))
+        server.config["filters"][0]["url"] = str(server.list)
+
+    args = SimpleNamespace(bench=False, reference=False, binary=binary)
+    with running(args, configure=compatible, import_native=True, log_level="private\nforged") as server:
+        server.list.unlink()
+        with contextlib.closing(http.client.HTTPConnection(*server.web, timeout=5)) as web:
+            web.request("POST", "/control/filtering/refresh", body='{"whitelist":false}',
+                        headers={"Content-Type": "application/json", "Authorization": FIXTURE_AUTH,
+                                 "X-Test": "private-header"})
+            reply = web.getresponse()
+            check(reply.status == 500 and reply.read() == b"operation failed", "compatibility response changed")
+        server.config["private-setting\nforged"] = "private-value"
+        server.reload(invalid=True)
+        query = request("blocked.test", 101)
+        verify(server.exchange(query), query, (), NXDOMAIN)
+    text = "\n".join(server.tail)
+    check(re.findall(r'event="(\w+)"', text) == ["invalid_log_level", "ready", "filter_refresh_failed",
+                                                  "reload_failed", "shutdown"]
+          and text.count("retained_previous=true") == 2 and text.count(" ERROR ") == 2
+          and "private" not in text and "forged" not in text and FIXTURE_AUTH not in text,
+          "expected one safe event per failed operation with info fallback")
+    print("PASS CLI output, listener error, levels, compatibility refresh and newline redaction")
+
+
 def setup(binary):
     with tempfile.TemporaryDirectory(prefix="adwardo-setup-") as directory:
         work = Path(directory) / "native"
@@ -87,7 +146,7 @@ def setup(binary):
             path.write_bytes(raw.replace(b"127.0.0.1:3000", f"{HOST}:{address[1]}".encode()))
         with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as proc:
             try:
-                check(select.select([proc.stderr], [], [], 5)[0] and proc.stderr.readline().startswith(b"ready"),
+                check(select.select([proc.stderr], [], [], 5)[0] and b'event="ready"' in proc.stderr.readline(),
                       "setup output could not start")
                 auth = b"Basic " + base64.b64encode(b"admin:" + login[0])
                 for headers, status in [({}, 401), ({"Authorization": auth}, 200)]:
@@ -164,11 +223,13 @@ def startup_refresh(binary):
                     blocked(server, "cached.test")
                 finally:
                     release.set()
-                server.wait("reloaded")
+                server.wait("filter_refreshed")
                 blocked(server, "updated.test")
             publisher.rules["/list"] = None
             with running(args, configure=configure_list) as server:
-                server.wait("reload failed")
+                server.wait("filter_refresh_failed")
+                check('trigger="startup"' in server.tail[-1] and 'status=503' in server.tail[-1],
+                      "missing startup refresh cause")
                 blocked(server, "cached.test")
             check(publisher.hits == ["/list"] * 3, "unexpected startup downloads")
     print("PASS cached UDP and TCP during startup refresh, changed rules and offline recovery")
@@ -304,6 +365,8 @@ def run(binary):
             check(reply.status == status, f"{method} {path} expected {status}, got {reply.status}")
             check(reply.getheader("Cache-Control") == "no-store", "cacheable response")
             check(FIXTURE_HASH.encode() not in result, "leaked password hash")
+            if status == 500:
+                check(result == b"operation failed", "private failure details in HTTP response")
             if status == 200 and result:
                 return json.loads(result)
 
@@ -316,7 +379,8 @@ def run(binary):
 
     profiles = [client("Desk", ["192.0.2.0/24"], "device_pc"),
                 client("Exception", ["192.0.2.8"], inherit=False)]
-    with running(args, configure=configure, import_native=True, persistent=profiles) as server:
+    with running(args, configure=configure, import_native=True, persistent=profiles,
+                 log_level="debug") as server:
         for path, content in [("/", "text/html"), ("/ui.js", "text/javascript"), ("/ui.css", "text/css")]:
             for encoding in ("gzip", "identity", "gzip;q=0, *;q=0"):
                 with contextlib.closing(http.client.HTTPConnection(*server.web, timeout=5)) as http_conn:
@@ -355,6 +419,7 @@ def run(binary):
                              ("rewrite.test", "rewrite"), ("normal.test", "none")]:
             data = api("filters/test", "POST", {"name": name, "type": "A", "client": HOST})
             check(data["decision"] == result, "wrong local rule decision")
+        api("filters/test", "POST", {"name": "private-body\nforged"}, 400)
         api("filters/test", "POST", {"name": "a..b"}, 400)
         api("filters/test", "POST", {"name": "a.test", "type": "fake"}, 400)
         api("filters/test", "POST", {"name": "z"*1025}, 413)
@@ -406,6 +471,27 @@ def run(binary):
         check(server.path.read_bytes() == before + b"\n", "external edit overwritten")
         check(server.source.read_bytes() == server.original, "import source modified")
         print("PASS authenticated settings, conflict, no-op, loop rejection, protection, live rule edits, test, refresh and rollback")
+
+    # Check the completed stderr stream, including API failures, conflicts and shutdown.
+    lines = list(server.tail)
+    record = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z +'
+                        r'(ERROR|WARN|INFO|DEBUG) adwardo: .+ event="\w+".*')
+    check(all(record.fullmatch(line) for line in lines), "malformed service event")
+    text = "\n".join(lines)
+    check(not any(value in text for value in (FIXTURE_AUTH, FIXTURE_HASH, "private", "forged",
+              "blocked.test", "updated.test", "192.0.2.", HOST, str(server.path.parent), "\x1b")),
+          "private data or terminal escape in logs")
+    errors = [line for line in lines if " ERROR " in line]
+    check(len(errors) == 4 and all('retained_previous=true' in line for line in errors)
+          and text.count('event="settings_save_failed"') == 2
+          and text.count('event="filter_refresh_failed" trigger="manual"') == 2
+          and 'filter_id=3 reason="http_status" status=503' in errors[2]
+          and 'filter_id=1 reason="file_missing"' in errors[3],
+          "missing, duplicate or unexpected management error")
+    check('event="ready"' in lines[0] and 'event="shutdown"' in lines[-1]
+          and 'event="filter_unchanged"' in text and 'event="filter_refreshed"' in text,
+          "missing service or refresh events")
+    print("PASS structured service logs, redacted failure causes and active filters after HTTP 500")
 
     with running(args, configure=imported_labels, import_native=True) as server:
         sources_view = api("settings")["filters"]
@@ -467,6 +553,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=Path("target/release/adwardo"))
     parser.add_argument("--slow", action="store_true", help="also delay a subscribed list for nine seconds")
     args = parser.parse_args()
+    service_logs(args.binary)
     setup(args.binary)
     startup_refresh(args.binary)
     run(args.binary)

@@ -14,7 +14,7 @@ use tempfile::{Builder, NamedTempFile, TempPath};
 
 use super::ListTimes;
 use super::storage::Plan;
-use crate::Result;
+use crate::{Result, logging::Failure};
 
 mod download;
 
@@ -183,7 +183,8 @@ fn verified(dir: &Path, entry: &Entry) -> Result<File> {
         hash.update(&buffer[..n]);
     }
     if reader.limit() == 0 || hex(hash.finish()) != entry.digest {
-        return Err("cached list failed SHA-256 verification".into());
+        return Err(Failure::new("verify_cache", "checksum_mismatch")
+            .diagnostic("cached list failed SHA-256 verification"));
     }
     file.rewind()?;
     Ok(file)
@@ -277,7 +278,7 @@ impl Batch {
             let cached = entry
                 .map(|e| verified(&batch.dir, e).map(|file| (e, file)))
                 .transpose()
-                .map_err(|e| format!("filter {id} ({e})"))?;
+                .map_err(|e| Failure::filter(id, "verify_cache", e))?;
             let (entry, file, staged) = match cached {
                 Some((entry, file)) if !matches!(mode, Mode::Refresh(_) | Mode::StartupRefresh) => {
                     (entry.clone(), file, None)
@@ -295,9 +296,10 @@ impl Batch {
                         url_hash,
                         cached,
                         &batch.dir,
-                        plan.download_limit(engine)?,
+                        plan.download_limit(engine)
+                            .map_err(|e| Failure::filter(id, "storage_check", e))?,
                     )
-                    .map_err(|e| format!("filter {id} ({e})"))?;
+                    .map_err(|e| Failure::filter(id, "download", e))?;
                     list_times.entry(id).or_default().last_checked_ms = millis(SystemTime::now());
                     result
                 }
@@ -308,7 +310,7 @@ impl Batch {
                 .ok()
                 .and_then(millis);
             plan.add_stored(engine, id, source.kind, file, staged.is_some())
-                .map_err(|e| format!("filter {id} ({e})"))?;
+                .map_err(|e| Failure::filter(id, "read_filter", e))?;
             batch.next.insert(id, entry);
             batch.staged.extend(staged);
         }
@@ -342,13 +344,10 @@ impl Batch {
             file.disable_cleanup(true);
         }
         // Past the commit point. If durability is uncertain, keep both generations.
-        if self
-            .lock
-            .sync_all()
-            .and_then(|_| cleanup(&self.dir, &self.next))
-            .is_err()
-        {
-            eprintln!("subscription manifest published, directory sync or cleanup failed");
+        if let Err(error) = self.lock.sync_all() {
+            Failure::io("sync_manifest_directory", &error).published();
+        } else if let Err(error) = cleanup(&self.dir, &self.next) {
+            Failure::io("cleanup_subscriptions", &error).published();
         }
         Ok(())
     }
@@ -357,7 +356,12 @@ impl Batch {
 fn pending(engine: &Engine, id: u64) -> Result<()> {
     // A paused reload can reuse an ID for a different URL or checksum.
     engine.remove(id)?;
-    eprintln!("filter {id} pending first download, content not checked offline");
+    if tracing::dispatcher::has_been_set() {
+        tracing::debug!(target: "adwardo", event = "filter_pending", filter_id = id,
+            "Filter pending first download");
+    } else {
+        eprintln!("filter {id} pending first download, content not checked offline");
+    }
     Ok(())
 }
 

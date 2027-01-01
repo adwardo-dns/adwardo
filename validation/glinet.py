@@ -57,7 +57,9 @@ def run(binary, scratch, publisher, schema):
                       and address.encode() not in result.stderr, "router port preflight")
             server.path.write_bytes(original)
         result = subprocess.run(command, capture_output=True, timeout=5)
-        check(result.returncode != 0 and b"HTTP 503" in result.stderr and b"ready:" not in result.stderr,
+        check(result.returncode != 0 and result.stderr.count(b'event="startup_failed"') == 1
+              and b'reason="http_status" status=503' in result.stderr and b'filter_id=2 ' in result.stderr
+              and b'event="ready"' not in result.stderr and b'/allow' not in result.stderr,
               "started without a required filter")
         check(publisher.requests == pair and not list(scratch.iterdir()), "failed startup left files")
         check(server.path.read_bytes() == original and not (server.path.parent / "data").exists(),
@@ -96,7 +98,7 @@ def run(binary, scratch, publisher, schema):
         for updated in (False, True):
             publisher.rules["/allow"] = allow if updated else None
             server.process.send_signal(signal.SIGHUP)
-            server.wait("reloaded" if updated else "reload failed")
+            server.wait("reloaded" if updated else "reload_failed")
             dns("blocked.test", not updated)
             dns("new.test", updated)
         check(publisher.requests == pair * 4, "unexpected filter requests")
@@ -107,7 +109,7 @@ def run(binary, scratch, publisher, schema):
         cache.mkdir(parents=True)
         deny_path, allow_path = cache / "1.txt", cache / "2.txt"
         allow_path.write_bytes(allow)
-        for data, event in [(b"", "reload failed"), (b"||cached.test^\n", "reloaded")]:
+        for data, event in [(b"", "reload_failed"), (b"||cached.test^\n", "reloaded")]:
             deny_path.write_bytes(data)
             server.process.send_signal(signal.SIGHUP)
             server.wait(event)
@@ -120,7 +122,7 @@ def run(binary, scratch, publisher, schema):
         # A rejected edit must keep the last working policy in memory.
         for edit, event, blocked in (
             ({"user_rules": ["||saved.test^"], "adwardo": {"history": {"queries": 8}}}, "reloaded", True),
-            ({"adwardo": {"unknown": True}}, "reload failed", True),
+            ({"adwardo": {"unknown": True}}, "reload_failed", True),
             ({}, "reloaded", False),
         ):
             updated = json.dumps(json.loads(original) | edit).encode() if edit else original

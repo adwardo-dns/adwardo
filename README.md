@@ -81,6 +81,29 @@ dig @127.0.0.1 -p 1053 ads.example A +tcp +noall +comments
 
 Send `SIGHUP` to reload or press Ctrl-C to stop. A successful reload activates all lists and a fresh cache together. A failed reload keeps the previous configuration. Restart to change listeners or credentials.
 
+## Service logs
+
+Adwardo writes one line per service event to stderr with a UTC timestamp, severity and stable event name. Set `ADWARDO_LOG_LEVEL` before startup. Compose passes it through to the container.
+
+| Level | What you see |
+| --- | --- |
+| `error` | Failed startup, listener, reload, filter refresh or settings operation |
+| `warn` | Errors plus skipped rules and warnings about published changes |
+| `info` (default) | Warnings and errors plus first-run instructions, readiness, shutdown, reloads and changed filters |
+| `debug` | All of the above plus unchanged refreshes and pending filters |
+
+An invalid level produces one warning and falls back to `info`. For example, start Compose with `ADWARDO_LOG_LEVEL=debug docker compose up -d` and inspect `docker compose logs adwardo`.
+
+A manual refresh of a missing local list produces a line like this.
+
+```text
+2027-01-01T10:00:00.000000Z ERROR adwardo: Filter refresh failed event="filter_refresh_failed" trigger="manual" stage="open_filter" filter_id=7 reason="file_missing" retained_previous=true
+```
+
+Filter 7 still serves its previous rules. Restore the file and refresh again. A warning with `published=true` means the file change already took effect. Check storage before restarting if directory sync failed. For a rejected configuration, run `--check-config` with the same configuration and work directory to see validation details locally.
+
+Service logs omit DNS names, client addresses, URLs, credentials and private paths. [Query history](#ram-history) is separate and opt-in. Adwardo creates no service log files. The host, Docker or GL.iNet procd controls collection and retention and may write to disk. On flash storage, check the host's log rotation settings.
+
 ## Dashboard
 
 The [React and TypeScript dashboard](crates/adwardo/ui/) uses TanStack Query for explicit reads and SVG for charts. The executable contains three gzip assets. Browsers receive those bytes directly. Clients requesting identity encoding get an uncompressed response without a permanent second copy in memory. All runtime requests stay on the local origin.

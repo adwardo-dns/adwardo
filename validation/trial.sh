@@ -43,7 +43,7 @@ rule() {
 }
 expect() {
     tries=0
-    while ! grep -q "^$1" "$trial/service.log"; do
+    while ! grep -Fq "event=\"$1\"" "$trial/service.log"; do
         kill -0 "$pid"
         tries=$((tries + 1))
         test "$tries" -le 10
@@ -62,7 +62,7 @@ kill -HUP "$pid"
 expect reloaded 192.0.2.42
 printf '! no usable rules\n' > "$trial/rules.txt"
 kill -HUP "$pid"
-expect 'reload failed' 192.0.2.42
+expect reload_failed 192.0.2.42
 grep -E '^(VmRSS|VmHWM):' "/proc/$pid/status"
 kill -TERM "$pid"
 wait "$pid"

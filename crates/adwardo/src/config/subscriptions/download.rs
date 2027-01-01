@@ -10,7 +10,7 @@ use ureq::Agent;
 use ureq::http::{HeaderMap, StatusCode, header};
 
 use super::{Entry, MAX_LIST, Source, hex, temporary};
-use crate::Result;
+use crate::{Result, logging::Failure};
 
 pub(super) fn agent() -> Agent {
     // Use the same small, cross-compilable provider for TLS and streaming SHA-256.
@@ -98,17 +98,25 @@ pub(super) fn fetch(
         }
     }
     // URLs, including query strings, can carry credentials. Keep client errors private.
-    let mut response = request.call().map_err(|_| "list request failed")?;
+    let mut response = request.call().map_err(|e| {
+        let reason = match e {
+            ureq::Error::Timeout(_) => "timeout",
+            ureq::Error::HostNotFound => "host_not_found",
+            _ => "request_failed",
+        };
+        Failure::new("download", reason).diagnostic("list request failed")
+    })?;
     match response.status() {
         StatusCode::NOT_MODIFIED if conditional => {
             let (entry, file) = cached.unwrap();
             return Ok((entry.clone(), file, None));
         }
         StatusCode::OK => (),
-        status => return Err(format!("list request returned HTTP {}", status.as_u16()).into()),
+        status => return Err(Failure::http(status.as_u16())),
     }
     let headers = response.headers();
-    let expected = length(headers, source.pin.is_some())?;
+    let expected = length(headers, source.pin.is_some())
+        .map_err(|e| Failure::new("download", "invalid_response").diagnostic(e.to_string()))?;
     let etag = validator(headers, header::ETAG);
     let modified = validator(headers, header::LAST_MODIFIED);
     let (digest, staged) = stream(
@@ -119,7 +127,8 @@ pub(super) fn fetch(
         expected,
     )?;
     if source.pin.as_ref().is_some_and(|pin| pin != &digest) {
-        return Err("download failed SHA-256 verification".into());
+        return Err(Failure::new("download", "checksum_mismatch")
+            .diagnostic("download failed SHA-256 verification"));
     }
     let Some(staged) = staged else {
         let (entry, file) = cached.ok_or("missing previous filter")?;
@@ -161,16 +170,19 @@ fn stream(
         .map_or(0, |s| s.len());
     let mut offset = 0;
     loop {
-        let n = body
-            .read(&mut input)
-            .map_err(|_| "incomplete filter download")?;
+        let n = body.read(&mut input).map_err(|_| {
+            Failure::new("download", "incomplete_download").diagnostic("incomplete filter download")
+        })?;
         let end = offset + n as u64;
         if end > MAX_LIST || expected.is_some_and(|len| end > len) {
-            return Err("filter exceeds size limit".into());
+            return Err(
+                Failure::new("download", "size_limit").diagnostic("filter exceeds size limit")
+            );
         }
         if n == 0 {
             if end == 0 || expected.is_some_and(|len| end != len) {
-                return Err("incomplete or empty filter download".into());
+                return Err(Failure::new("download", "incomplete_download")
+                    .diagnostic("incomplete or empty filter download"));
             }
             if staged.is_some() || end == size {
                 break;
@@ -189,7 +201,8 @@ fn stream(
             }
         }
         if expected.unwrap_or(end) > limit {
-            return Err("insufficient scratch space or RAM for download".into());
+            return Err(Failure::new("storage_check", "insufficient_space")
+                .diagnostic("insufficient scratch space or RAM for download"));
         }
         if staged.is_none() {
             let mut file = temporary(dir, "list-")?;

@@ -315,9 +315,8 @@ fn decode(raw: &str, check: bool, warn: bool) -> Result<(Config, Adwardo)> {
     };
     adwardo.apply(&mut config)?;
     if projected.is_some() && warn {
-        eprintln!(
-            "GL.iNet compatibility reads a subset of AGH settings. Use --check-config for details."
-        );
+        tracing::warn!(target: "adwardo", event = "glinet_projection",
+            "GL.iNet compatibility reads a subset of AGH settings. Use --check-config for details.");
     }
     for rewrite in rewrites {
         if rewrite.enabled != Some(false) {

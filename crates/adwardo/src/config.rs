@@ -14,6 +14,7 @@ use serde::Deserialize;
 use crate::{
     Result,
     auth::local::{self, User},
+    logging::Failure,
     vendors::{Platform, Web},
 };
 
@@ -358,6 +359,7 @@ pub struct Prepared {
     pub engine: Arc<Engine>,
     pub interval: Option<Duration>,
     pub startup_refresh: bool,
+    pub lists_changed: bool,
     pub list_times: BTreeMap<u64, ListTimes>,
     subscriptions: Arc<[Source]>,
     batch: Option<Batch>,
@@ -382,7 +384,8 @@ impl Prepared {
             &mut plan,
             &mut list_times,
         )?;
-        let engine = if plan.is_empty() && batch.is_none() {
+        let lists_changed = !plan.is_empty();
+        let engine = if !lists_changed && batch.is_none() {
             self.engine.clone()
         } else {
             Arc::new(plan.install(engine)?)
@@ -395,6 +398,7 @@ impl Prepared {
             settings: self.settings.clone(),
             interval: self.interval,
             startup_refresh: false,
+            lists_changed,
             list_times,
             subscriptions: self.subscriptions.clone(),
             batch,
@@ -403,7 +407,9 @@ impl Prepared {
 
     pub async fn commit(&mut self) -> Result<()> {
         if let Some(batch) = self.batch.take() {
-            tokio::task::spawn_blocking(move || batch.commit()).await??;
+            tokio::task::spawn_blocking(move || batch.commit())
+                .await?
+                .map_err(|e| Failure::context("publish_manifest", e))?;
         }
         Ok(())
     }
@@ -431,9 +437,13 @@ fn bootstrap(address: &str) -> Result<SocketAddr> {
 }
 
 fn read(path: &Path) -> Result<String> {
-    let file = File::open(path)
-        .map_err(|e| format!("cannot open configuration {} ({e})", path.display()))?;
-    read_config(file)
+    let file = File::open(path).map_err(|e| {
+        Failure::io("read_config", &e).diagnostic(format!(
+            "cannot open configuration {} ({e})",
+            path.display()
+        ))
+    })?;
+    read_config(file).map_err(|e| Failure::context("read_config", e))
 }
 
 fn read_config(file: File) -> Result<String> {
@@ -524,7 +534,7 @@ pub fn refresh_lists(
     kind: Option<ListKind>,
 ) -> std::result::Result<Prepared, EditError> {
     let expected = live.revision.ok_or(EditError::ReadOnly)?;
-    let raw = read(&paths.config).map_err(|_| EditError::Storage)?;
+    let raw = read(&paths.config).map_err(EditError::storage)?;
     if persistence::revision(&raw).as_ref() != expected.as_ref() {
         return Err(EditError::Conflict);
     }
@@ -540,11 +550,18 @@ pub fn refresh_lists(
         None,
         Mode::Refresh(kind),
     )
-    .map_err(|_| EditError::Storage)
+    .map_err(EditError::storage)
 }
 
 fn skipped(id: u64, counts: &Counts) {
-    if counts.invalid != 0 {
+    if counts.invalid == 0 {
+        return;
+    }
+    if tracing::dispatcher::has_been_set() {
+        tracing::warn!(target: "adwardo", event = "rules_skipped", filter_id = id,
+            skipped = counts.invalid, unsupported = counts.unsupported,
+            invalid = counts.invalid - counts.unsupported, "Skipped filter rules");
+    } else {
         eprintln!(
             "filter {id} skipped {} rules ({} unsupported, {} invalid)",
             counts.invalid,
@@ -617,7 +634,8 @@ fn load(
     };
     validate_bind(&bind)?;
     if previous.is_some_and(|old| *old.bind != bind) {
-        return Err("listener or user changes require a restart".into());
+        return Err(Failure::new("configuration", "restart_required")
+            .diagnostic("listener or user changes require a restart"));
     }
     let settings = Settings {
         access,
@@ -644,9 +662,10 @@ fn load(
     };
     adwardo_dns::validate(&settings, &bind.dns)?;
     let mut engine = match previous {
-        Some(live) => live.engine.fork()?,
-        None => Engine::open(&paths.scratch)?,
-    };
+        Some(live) => live.engine.fork(),
+        None => Engine::open(&paths.scratch),
+    }
+    .map_err(|e| Failure::context("filter_storage", e.into()))?;
     let mut keep = BTreeSet::new();
     let mut subscriptions = Vec::new();
     let mut list_times = BTreeMap::new();
@@ -688,10 +707,10 @@ fn load(
                 if !mode.includes(kind) {
                     continue;
                 }
-                let input = Input::open(&path)
-                    .map_err(|e| format!("cannot open filter {} ({e})", list.id))?;
+                let input =
+                    Input::open(&path).map_err(|e| Failure::filter(list.id, "open_filter", e))?;
                 plan.add(&engine, list.id, kind, input)
-                    .map_err(|e| format!("filter {} ({e})", list.id))?;
+                    .map_err(|e| Failure::filter(list.id, "read_filter", e))?;
             }
         }
         if !user_rules.is_empty() {
@@ -702,19 +721,21 @@ fn load(
                 ListKind::Custom,
                 Input::Custom(std::io::Cursor::new(user_rules.join("\n"))),
             )
-            .map_err(|e| format!("filter {USER_RULES} ({e})"))?;
+            .map_err(|e| Failure::filter(USER_RULES, "read_filter", e))?;
         }
     }
     let interval = (protection && hours > 0 && !subscriptions.is_empty())
         .then(|| Duration::from_secs(u64::from(hours) * 3600));
     let mode = if protection { mode } else { Mode::Check };
-    let batch = Batch::prepare(&subscriptions, mode, &engine, &mut plan, &mut list_times)?;
+    let batch = Batch::prepare(&subscriptions, mode, &engine, &mut plan, &mut list_times)
+        .map_err(|e| Failure::context("subscriptions", e))?;
     let startup_refresh = mode == Mode::Startup
         && interval.is_some()
         && filtering.refresh_on_startup.unwrap_or(true)
         && list_times
             .values()
             .any(|times| times.last_checked_ms.is_none());
+    let lists_changed = !plan.is_empty();
     let engine = plan.install(engine)?;
     for list in engine.stats()? {
         if !keep.contains(&list.id) {
@@ -729,6 +750,7 @@ fn load(
         bind: Arc::new(bind),
         interval,
         startup_refresh,
+        lists_changed,
         list_times,
         subscriptions: subscriptions.into(),
         batch,

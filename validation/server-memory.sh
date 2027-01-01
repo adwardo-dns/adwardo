@@ -94,7 +94,7 @@ trap 'cat /dev/shm/service.log >&2; kill "$pid" 2>/dev/null || true' EXIT
 
 wait_for() {
     tries=0
-    while ! grep -q "^$1" /dev/shm/service.log; do
+    while ! grep -Fq "event=\"$1\"" /dev/shm/service.log; do
         kill -0 "$pid"
         tries=$((tries + 1))
         test "$tries" -le 400
@@ -154,11 +154,11 @@ read -r start _ < /proc/uptime
 kill -HUP "$pid"
 case "$1" in
     low-space|low-ram)
-        wait_for 'reload failed'
+        wait_for reload_failed
         if test "$1" = low-space; then
-            grep -q 'insufficient scratch space' /dev/shm/service.log
+            grep -q 'reason="disk_full"' /dev/shm/service.log
         else
-            grep -q 'insufficient RAM' /dev/shm/service.log
+            grep -q 'reason="insufficient_memory"' /dev/shm/service.log
         fi
         query sentinel.test 0.0.0.0
         query live.test 192.0.2.90
@@ -172,8 +172,8 @@ case "$1" in
         ;;
 esac
 queries=0
-while test "$(grep -c '^reloaded' /dev/shm/service.log)" -lt 2; do
-    if grep -q '^reload failed' /dev/shm/service.log; then exit 1; fi
+while test "$(grep -c 'event="reloaded"' /dev/shm/service.log)" -lt 2; do
+    if grep -q 'event="reload_failed"' /dev/shm/service.log; then exit 1; fi
     query live.test 192.0.2.90
     queries=$((queries + 1))
     test "$queries" -le 20000
@@ -197,7 +197,7 @@ changed=$(measure write_bytes io)
 # A rejected candidate must not take the active list out of service.
 ln -sf /dev/null active.txt
 kill -HUP "$pid"
-wait_for 'reload failed'
+wait_for reload_failed
 query replacement.test 0.0.0.0
 if test "$1" = dashboard; then
     dashboard 'queries?limit=100' '"count":1024'

@@ -9,7 +9,7 @@ use ring::digest::Digest;
 use super::{
     Config, EditError, Mode, Paths, Platform, Prepared, editor, glinet, load, parse, persistence,
 };
-use EditError::{Invalid, ReadOnly};
+use EditError::ReadOnly;
 
 pub(super) enum Purpose {
     Check,
@@ -19,11 +19,13 @@ pub(super) enum Purpose {
 
 impl Platform {
     pub(super) fn check_target(self, stat: &Metadata, directory: &Path) -> Result<(), EditError> {
-        if self == Self::GlInet
-            && (stat.mode() & 0o022 != 0
-                || stat.uid() != directory.metadata().map_err(|_| EditError::Storage)?.uid())
-        {
-            return Err(ReadOnly);
+        if self == Self::GlInet {
+            let directory = directory
+                .metadata()
+                .map_err(EditError::io("check_directory"))?;
+            if stat.mode() & 0o022 != 0 || stat.uid() != directory.uid() {
+                return Err(ReadOnly);
+            }
         }
         Ok(())
     }
@@ -88,7 +90,7 @@ pub fn stage_edit(
         None,
         Mode::Edit,
     )
-    .map_err(|_| Invalid)?;
+    .map_err(|e| EditError::rejected("load_settings", e))?;
     Ok(Some((next, raw)))
 }
 

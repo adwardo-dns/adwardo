@@ -59,7 +59,7 @@ ready() {
         sleep 1
     done
 }
-ready '^ready' events "$pid"
+ready 'event="ready"' events "$pid"
 : > proxy
 dnsmasq --no-daemon --conf-file=/dev/null --no-resolv --no-hosts --bind-interfaces \
     --listen-address=127.0.0.1 --port=32254 --server=127.0.0.1#32253 --cache-size=0 \

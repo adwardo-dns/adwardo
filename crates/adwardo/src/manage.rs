@@ -18,7 +18,38 @@ pub async fn execute(
     control: &Control,
     retired: &mut Weak<Resolver>,
 ) -> Result<Bytes, EditError> {
-    let (mut next, raw, reply) = match operation.prepare(body, paths, current).await? {
+    let command = operation.prepare(body, paths, current).await;
+    let refresh = matches!(command, Ok(Command::Refresh(_)));
+    let save = matches!(command, Ok(Command::Settings(_) | Command::Access { .. }));
+    let result = match command {
+        Ok(command) => apply(command, paths, current, active, control, retired).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &result {
+        if let Some(failure) = error.failure() {
+            if refresh {
+                failure.refresh("manual");
+            } else if save {
+                failure.save();
+            } else {
+                failure.read();
+            }
+        }
+    } else if refresh {
+        crate::logging::refreshed("manual", current.lists_changed);
+    }
+    result
+}
+
+async fn apply(
+    command: Command,
+    paths: &Paths,
+    current: &mut Arc<Prepared>,
+    active: &Active,
+    control: &Control,
+    retired: &mut Weak<Resolver>,
+) -> Result<Bytes, EditError> {
+    let (mut next, raw, reply) = match command {
         Command::Reply(bytes) => return Ok(bytes),
         Command::Access { revision, body } => {
             if let Some(expected) = revision {
@@ -56,8 +87,8 @@ pub async fn execute(
     };
     let resolver = crate::build_resolver(&next, &control.stats)
         .await
-        .map_err(|_| EditError::Invalid)?;
-    next.commit().await.map_err(|_| EditError::Storage)?;
+        .map_err(|e| EditError::rejected("resolver", e))?;
+    next.commit().await.map_err(EditError::storage)?;
     if let Some((expected, raw)) = raw {
         let destination = paths.clone();
         spawn_blocking(move || config::publish_edit(&destination, expected, &raw))
